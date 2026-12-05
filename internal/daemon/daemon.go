@@ -34,6 +34,8 @@ type AskRequest struct {
 }
 
 func Run(ctx context.Context, cfg Config) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if err := os.MkdirAll(filepath.Join(cfg.Home, "tasks"), 0o755); err != nil {
 		return err
 	}
@@ -53,6 +55,16 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+
+	watched := make(chan struct{})
+	go func() {
+		watch(ctx, st, cancel)
+		close(watched)
+	}()
+	defer func() {
+		cancel()
+		<-watched
+	}()
 
 	s := &server{cfg: cfg, store: st}
 	mux := http.NewServeMux()
