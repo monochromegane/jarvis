@@ -5,18 +5,22 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 
+	"github.com/monochromegane/jarvis/internal/claude"
 	"github.com/monochromegane/jarvis/internal/daemon"
 	"github.com/monochromegane/jarvis/internal/hook"
+	"github.com/monochromegane/jarvis/internal/inbox"
 	"github.com/monochromegane/jarvis/internal/task"
 )
 
 const usage = `usage:
+  jarvis init
   jarvis daemon [--claude-args ARGS]
   jarvis ask [--title T] [--kind dev|review|research] REQUEST
   jarvis inbox
@@ -34,6 +38,8 @@ func main() {
 	}
 	var err error
 	switch cmd {
+	case "init":
+		err = runInit()
 	case "daemon":
 		err = runDaemon(args)
 	case "ask":
@@ -56,6 +62,47 @@ func home() string {
 	}
 	h, _ := os.UserHomeDir()
 	return filepath.Join(h, "jarvis")
+}
+
+func runInit() error {
+	h, err := filepath.Abs(home())
+	if err != nil {
+		return err
+	}
+	inboxDir := filepath.Join(h, "inbox")
+	for _, d := range []string{filepath.Join(h, "tasks"), inboxDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := inbox.Install(inboxDir); err != nil {
+		return err
+	}
+	if _, err := exec.LookPath("jarvis"); err != nil {
+		fmt.Fprintln(os.Stderr, "warning: jarvis is not on PATH; the inbox skill runs `jarvis ask` from PATH")
+	}
+	trusted, err := claude.Trusted(h)
+	if err != nil {
+		return err
+	}
+	if trusted {
+		fmt.Printf("Claude already trusts %s\n", h)
+	} else {
+		fmt.Fprintf(os.Stderr, "Claude will ask whether to trust %s. Choose yes, then type /exit.\n", h)
+		c := exec.Command("claude")
+		c.Dir, c.Stdin, c.Stdout, c.Stderr = h, os.Stdin, os.Stdout, os.Stderr
+		if err := c.Run(); err != nil {
+			return fmt.Errorf("claude: %w", err)
+		}
+		if trusted, err = claude.Trusted(h); err != nil {
+			return err
+		}
+		if !trusted {
+			return fmt.Errorf("%s is still not trusted by Claude; run jarvis init again and choose yes", h)
+		}
+	}
+	fmt.Printf("Next: run claude in %s\n", inboxDir)
+	return nil
 }
 
 func runDaemon(args []string) error {
