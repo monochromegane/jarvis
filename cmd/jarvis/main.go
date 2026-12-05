@@ -170,7 +170,7 @@ func runDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	return daemon.Run(ctx, daemon.Config{Home: home(), JarvisBin: bin, ClaudeArgs: strings.Fields(*claudeArgs)})
 }
