@@ -1,0 +1,55 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+
+	"github.com/monochromegane/jarvis/internal/task"
+)
+
+type Client struct{ http *http.Client }
+
+func NewClient(home string) *Client {
+	sock := SocketPath(home)
+	return &Client{http: &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		},
+	}}}
+}
+
+func (c *Client) Ask(ctx context.Context, req AskRequest) (task.Task, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return task.Task{}, err
+	}
+	var t task.Task
+	return t, c.do(ctx, http.MethodPost, body, &t)
+}
+
+func (c *Client) List(ctx context.Context) ([]task.Task, error) {
+	var ts []task.Task
+	return ts, c.do(ctx, http.MethodGet, nil, &ts)
+}
+
+func (c *Client) do(ctx context.Context, method string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, "http://jarvisd/tasks", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("reach jarvisd (is `jarvis daemon` running?): %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("jarvisd: %s: %s", resp.Status, bytes.TrimSpace(msg))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
