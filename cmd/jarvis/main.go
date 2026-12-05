@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -125,9 +126,11 @@ func runUp() error {
 	}
 	ctx := context.Background()
 	const label = "JARVIS"
-	if _, ok, err := rex.FindSession(ctx, label); err != nil {
+	sessions, err := rex.Sessions(ctx)
+	if err != nil {
 		return err
-	} else if ok {
+	}
+	if slices.ContainsFunc(sessions, func(s rex.Session) bool { return s.Label == label }) {
 		fmt.Printf("The %s session is already open in Rex\n", label)
 		return nil
 	}

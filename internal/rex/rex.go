@@ -48,30 +48,46 @@ func parseNew(out []byte) (Created, error) {
 	return Created{Session: v.SessionID, Window: w.WindowID, Block: w.BlockIDs[0]}, nil
 }
 
-func FindSession(ctx context.Context, label string) (SessionID, bool, error) {
-	out, err := run(ctx, "ls", "--json")
-	if err != nil {
-		return "", false, err
-	}
-	return findSession(out, label)
+type Session struct {
+	ID    SessionID `json:"session_id"`
+	Label string    `json:"label"`
 }
 
-func findSession(out []byte, label string) (SessionID, bool, error) {
+func Sessions(ctx context.Context) ([]Session, error) {
+	out, err := run(ctx, "ls", "--json")
+	if err != nil {
+		return nil, err
+	}
+	return parseSessions(out)
+}
+
+func parseSessions(out []byte) ([]Session, error) {
 	var v struct {
-		Sessions []struct {
-			SessionID SessionID `json:"session_id"`
-			Label     string    `json:"label"`
-		} `json:"sessions"`
+		Sessions []Session `json:"sessions"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return "", false, fmt.Errorf("parse rex ls output: %w", err)
+		return nil, fmt.Errorf("parse rex ls output: %w", err)
 	}
-	for _, s := range v.Sessions {
-		if s.Label == label {
-			return s.SessionID, true, nil
-		}
+	return v.Sessions, nil
+}
+
+func RenameWindow(ctx context.Context, session SessionID, window WindowID, label string) error {
+	_, err := run(ctx, "window", "rename", "-s", string(session), string(window), label)
+	return err
+}
+
+func BlockSession(ctx context.Context, block BlockID) (SessionID, error) {
+	out, err := run(ctx, "block", "inspect", string(block), "--json")
+	if err != nil {
+		return "", err
 	}
-	return "", false, nil
+	var v struct {
+		SessionID SessionID `json:"session_id"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil || v.SessionID == "" {
+		return "", fmt.Errorf("parse rex block inspect output %q: %v", out, err)
+	}
+	return v.SessionID, nil
 }
 
 func Split(ctx context.Context, session SessionID, anchor BlockID, ratio int, cmd []string) error {

@@ -1,20 +1,79 @@
 package rex
 
-import "testing"
+import (
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
 
-func TestFindSession(t *testing.T) {
-	out := []byte(`{"sessions":[{"session_id":"session:a","label":"other"},{"session_id":"session:b","label":"JARVIS"}]}`)
-	id, ok, err := findSession(out, "JARVIS")
-	if err != nil || !ok || id != "session:b" {
-		t.Fatalf("got %q, %v, %v; want session:b", id, ok, err)
+func TestParseSessions(t *testing.T) {
+	got, err := parseSessions([]byte(`{"sessions":[{"session_id":"session:a","label":"other"},{"session_id":"session:b","label":"JARVIS"}]}`))
+	want := []Session{{ID: "session:a", Label: "other"}, {ID: "session:b", Label: "JARVIS"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, %v; want %v", got, err, want)
 	}
-	if _, ok, err := findSession(out, "missing"); err != nil || ok {
-		t.Fatalf("missing label: got ok=%v err=%v", ok, err)
+	if _, err := parseSessions([]byte(`not json`)); err == nil {
+		t.Fatal("malformed output: want error")
 	}
-	if _, ok, err := findSession([]byte(`{"sessions":[]}`), "JARVIS"); err != nil || ok {
-		t.Fatalf("no sessions: got ok=%v err=%v", ok, err)
+}
+
+const statusLine = `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_event","payload":{"block_id":"block:b","creator_name":"com.superlogical.terminal","name":"program_status_changed","payload":{"id":"%s","record":{"id":"%s","state":"blocked","kind":"question","app":"jarvis","title":"probe","msg":"hello","updated_at":"2026-12-05T14:59:53.643177+09:00","owner":{"pid":1,"name":"bash"}},"reason":"report"}}}}}`
+
+func TestParseEvent(t *testing.T) {
+	at := time.Date(2026, 12, 5, 5, 59, 53, 643177000, time.UTC)
+	for name, tc := range map[string]struct {
+		line string
+		want Event
+	}{
+		"jarvis status": {
+			line: fmt.Sprintf(statusLine, "jarvis", "jarvis"),
+			want: StatusChanged{Session: "session:s", Block: "block:b", Status: Status{State: "blocked", Kind: "question", UpdatedAt: at}},
+		},
+		"claude status": {line: fmt.Sprintf(statusLine, "", "")},
+		"jarvis removed": {
+			line: `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_event","payload":{"block_id":"block:b","name":"program_status_removed","payload":{"ids":["","jarvis"],"reason":"exit"}}}}}`,
+			want: StatusRemoved{Session: "session:s", Block: "block:b"},
+		},
+		"other removed": {
+			line: `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_event","payload":{"block_id":"block:b","name":"program_status_removed","payload":{"ids":[""]}}}}}`,
+		},
+		"session destroyed": {
+			line: `{"type":"session_destroyed","payload":{"session_id":"session:s"}}`,
+			want: SessionDestroyed{Session: "session:s"},
+		},
+		"other session event": {
+			line: `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"size_changed","payload":{"cols":80,"rows":24}}}}`,
+		},
+		"client event":   {line: `{"type":"client_joined","payload":{"client_id":"client:c"}}`},
+		"bad updated_at": {line: strings.Replace(fmt.Sprintf(statusLine, "jarvis", "jarvis"), "2026-12-05T", "yesterday ", 1)},
+		"not json":       {line: `{"type":`},
+		"empty":          {line: ``},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, ok := parseEvent([]byte(tc.line))
+			if c, isStatus := got.(StatusChanged); isStatus {
+				c.Status.UpdatedAt = c.Status.UpdatedAt.UTC()
+				got = c
+			}
+			if ok != (tc.want != nil) || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %#v, %v; want %#v", got, ok, tc.want)
+			}
+		})
 	}
-	if _, _, err := findSession([]byte(`not json`), "JARVIS"); err == nil {
+}
+
+func TestParseProgramStatus(t *testing.T) {
+	at := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
+	got, err := parseProgramStatus([]byte(`{"records":[{"id":"","state":"idle","updated_at":"bogus"},{"id":"jarvis","state":"working","app":"jarvis","updated_at":"2026-12-05T06:00:00Z"}]}`))
+	if want := (Status{State: "working", UpdatedAt: at}); err != nil || got.State != want.State || !got.UpdatedAt.Equal(want.UpdatedAt) {
+		t.Fatalf("got %v, %v; want %v", got, err, want)
+	}
+	if got, err := parseProgramStatus([]byte(`{"records":[]}`)); err != nil || got != (Status{}) {
+		t.Fatalf("no records: got %v, %v; want zero Status", got, err)
+	}
+	if _, err := parseProgramStatus([]byte(`not json`)); err == nil {
 		t.Fatal("malformed output: want error")
 	}
 }

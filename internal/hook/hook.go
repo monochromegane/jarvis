@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/monochromegane/jarvis/internal/rex"
 )
 
 type State string
@@ -53,7 +55,7 @@ type Report struct {
 
 func Encode(r Report) []byte {
 	var b strings.Builder
-	b.WriteString("\x1b]7501;id=jarvis:state=" + string(r.State))
+	b.WriteString("\x1b]7501;id=" + rex.StatusRecordID + ":state=" + string(r.State))
 	if r.Kind != NoKind {
 		b.WriteString(":kind=" + string(r.Kind))
 	}
