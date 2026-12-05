@@ -193,3 +193,49 @@ func TestIncompatibleUnversionedDBIsRecreated(t *testing.T) {
 		t.Errorf("insert: %v", err)
 	}
 }
+
+func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
+	s, _ := openTemp(t)
+	closed := task.SessionRef{RexSession: "session:closed", RexWindow: "window:1", RexBlock: "block:1"}
+	open := task.SessionRef{RexSession: "session:open", RexWindow: "window:2", RexBlock: "block:2"}
+	parent, child, other, queued := newTask("t-parent"), newTask("t-child"), newTask("t-other"), newTask("t-queued")
+	child.Parent = &parent.ID
+	for i, tk := range []task.Task{parent, child, other, queued} {
+		tk.CreatedAt = tk.CreatedAt.Add(time.Duration(i) * time.Second)
+		if err := s.Insert(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, ref := range map[task.ID]task.SessionRef{parent.ID: closed, child.ID: closed, other.ID: open} {
+		if err := s.Activate(ctx, id, ref, parent.CreatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	later := parent.CreatedAt.Add(time.Hour)
+	for range 2 {
+		if err := s.FinishSession(ctx, closed.RexSession, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	phases := map[task.ID]task.Phase{}
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range list {
+		phases[tk.ID] = tk.Phase
+	}
+	want := map[task.ID]task.Phase{parent.ID: task.Done, child.ID: task.Done, other.ID: task.Active, queued.ID: task.Queued}
+	if !reflect.DeepEqual(phases, want) {
+		t.Errorf("phases = %v, want %v", phases, want)
+	}
+	active, err := s.Active(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].ID != other.ID {
+		t.Errorf("Active = %+v, want only %s", active, other.ID)
+	}
+}

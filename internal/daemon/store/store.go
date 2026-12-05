@@ -132,6 +132,12 @@ func (s *Store) Activate(ctx context.Context, id task.ID, ref task.SessionRef, n
 	return nil
 }
 
+func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET phase = ?, updated_at = ? WHERE rex_session = ? AND phase = ?`,
+		task.Done, sortableTime(now), session, task.Active)
+	return err
+}
+
 func (s *Store) AddArtifact(ctx context.Context, id task.ID, a task.Artifact) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts (key, task_id, kind) VALUES (?, ?, ?)`, a.Key(), id, a.Kind)
 	var se sqlite3.Error
@@ -159,8 +165,14 @@ func (s *Store) Get(ctx context.Context, id task.ID) (task.Task, error) {
 	return t, nil
 }
 
-func (s *Store) List(ctx context.Context) ([]task.Task, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM tasks ORDER BY created_at, id`)
+func (s *Store) List(ctx context.Context) ([]task.Task, error) { return s.list(ctx, ``) }
+
+func (s *Store) Active(ctx context.Context) ([]task.Task, error) {
+	return s.list(ctx, `WHERE phase = ?`, task.Active)
+}
+
+func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM tasks `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
