@@ -88,6 +88,11 @@ func runInit() error {
 	if trusted {
 		fmt.Printf("Claude already trusts %s\n", h)
 	} else {
+		tty, err := os.Open("/dev/tty")
+		if err != nil {
+			return fmt.Errorf("Claude must ask whether to trust %s, which needs a terminal; run jarvis init in one: %w", h, err)
+		}
+		tty.Close()
 		fmt.Fprintf(os.Stderr, "Claude will ask whether to trust %s. Choose yes, then type /exit.\n", h)
 		c := exec.Command("claude")
 		c.Dir, c.Stdin, c.Stdout, c.Stderr = h, os.Stdin, os.Stdout, os.Stderr
