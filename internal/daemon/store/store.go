@@ -98,13 +98,26 @@ func (s *Store) Insert(ctx context.Context, t task.Task) error {
 	if t.Session != nil {
 		ref = *t.Session
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 		(id, parent_id, title, kind, phase, request, dir, rex_session, rex_window, rex_block, claude_id, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Parent, t.Title, t.Kind, t.Phase, t.Request, t.Dir,
 		null(string(ref.RexSession)), null(string(ref.RexWindow)), null(string(ref.RexBlock)), null(string(ref.ClaudeID)),
-		sortableTime(t.CreatedAt), sortableTime(t.UpdatedAt))
-	return err
+		sortableTime(t.CreatedAt), sortableTime(t.UpdatedAt)); err != nil {
+		return err
+	}
+	for _, m := range t.Repos {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO repo_mounts (task_id, name, source, mode) VALUES (?, ?, ?, ?)`,
+			t.ID, m.Name, m.Source, m.Mode); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Activate(ctx context.Context, id task.ID, ref task.SessionRef, now time.Time) error {
@@ -135,7 +148,15 @@ func (s *Store) Get(ctx context.Context, id task.ID) (task.Task, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return task.Task{}, ErrNotFound
 	}
-	return t, err
+	if err != nil {
+		return task.Task{}, err
+	}
+	repos, err := s.repos(ctx, `WHERE task_id = ?`, id)
+	if err != nil {
+		return task.Task{}, err
+	}
+	t.Repos = repos[id]
+	return t, nil
 }
 
 func (s *Store) List(ctx context.Context) ([]task.Task, error) {
@@ -152,7 +173,41 @@ func (s *Store) List(ctx context.Context) ([]task.Task, error) {
 		}
 		ts = append(ts, t)
 	}
-	return ts, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	repos, err := s.repos(ctx, ``)
+	if err != nil {
+		return nil, err
+	}
+	for i := range ts {
+		ts[i].Repos = repos[ts[i].ID]
+	}
+	return ts, nil
+}
+
+func (s *Store) repos(ctx context.Context, where string, args ...any) (map[task.ID][]task.RepoMount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT task_id, name, source, mode FROM repo_mounts `+where+` ORDER BY rowid`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	repos := map[task.ID][]task.RepoMount{}
+	for rows.Next() {
+		var (
+			id   task.ID
+			m    task.RepoMount
+			mode string
+		)
+		if err := rows.Scan(&id, &m.Name, &m.Source, &mode); err != nil {
+			return nil, err
+		}
+		if m.Mode, err = task.ParseRepoMode(mode); err != nil {
+			return nil, err
+		}
+		repos[id] = append(repos[id], m)
+	}
+	return repos, rows.Err()
 }
 
 func scan(row interface{ Scan(...any) error }) (task.Task, error) {

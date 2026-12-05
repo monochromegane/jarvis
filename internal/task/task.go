@@ -77,9 +77,33 @@ type Task struct {
 	Phase     Phase
 	Request   string
 	Dir       string
+	Repos     []RepoMount
 	Session   *SessionRef
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+type RepoMode string
+
+const ReadOnly RepoMode = "readonly"
+
+func ParseRepoMode(s string) (RepoMode, error) {
+	switch m := RepoMode(s); m {
+	case ReadOnly:
+		return m, nil
+	}
+	return "", fmt.Errorf("invalid repo mode %q", s)
+}
+
+func (m *RepoMode) UnmarshalText(b []byte) (err error) {
+	*m, err = ParseRepoMode(string(b))
+	return err
+}
+
+type RepoMount struct {
+	Name   string
+	Source string
+	Mode   RepoMode
 }
 
 type ArtifactKind string

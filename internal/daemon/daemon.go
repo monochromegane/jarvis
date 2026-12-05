@@ -30,6 +30,7 @@ type AskRequest struct {
 	Request string
 	Title   string
 	Kind    string
+	Repos   []string
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -89,11 +90,16 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty request", http.StatusBadRequest)
 		return
 	}
+	repos, err := repoMounts(req.Repos)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = titleFrom(request)
 	}
-	t, err := s.ask(context.WithoutCancel(r.Context()), request, title, kind)
+	t, err := s.ask(context.WithoutCancel(r.Context()), request, title, kind, repos)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -110,11 +116,35 @@ func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(ts)
 }
 
-func (s *server) ask(ctx context.Context, request, title string, kind task.Kind) (task.Task, error) {
+func repoMounts(paths []string) ([]task.RepoMount, error) {
+	var repos []task.RepoMount
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("repo %q is not an absolute path", p)
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !fi.IsDir() {
+			return nil, fmt.Errorf("repo %s is not a directory", p)
+		}
+		name := filepath.Base(p)
+		if seen[name] {
+			return nil, fmt.Errorf("two repos are named %q", name)
+		}
+		seen[name] = true
+		repos = append(repos, task.RepoMount{Name: name, Source: filepath.Clean(p), Mode: task.ReadOnly})
+	}
+	return repos, nil
+}
+
+func (s *server) ask(ctx context.Context, request, title string, kind task.Kind, repos []task.RepoMount) (task.Task, error) {
 	now := time.Now()
 	id := task.NewID(now)
 	t := task.Task{
-		ID: id, Title: title, Kind: kind, Phase: task.Queued, Request: request,
+		ID: id, Title: title, Kind: kind, Phase: task.Queued, Request: request, Repos: repos,
 		Dir: filepath.Join(s.cfg.Home, "tasks", string(id)), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.store.Insert(ctx, t); err != nil {
@@ -126,7 +156,11 @@ func (s *server) ask(ctx context.Context, request, title string, kind task.Kind)
 	}
 	claudeID := newUUID()
 	cmd := append([]string{"claude"}, s.cfg.ClaudeArgs...)
-	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settings, request)
+	for _, m := range repos {
+		cmd = append(cmd, "--add-dir", m.Source)
+	}
+	// claude's --add-dir is variadic and would take the request as another directory without "--".
+	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settings, "--", request)
 	created, err := rex.New(ctx, title, t.Dir, cmd)
 	if err != nil {
 		return task.Task{}, err

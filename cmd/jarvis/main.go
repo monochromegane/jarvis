@@ -24,7 +24,7 @@ const usage = `usage:
   jarvis init
   jarvis up
   jarvis daemon [--claude-args ARGS]
-  jarvis ask [--title T] [--kind dev|review|research] REQUEST
+  jarvis ask [--title T] [--kind dev|review|research] [--repo PATH]... REQUEST
   jarvis inbox
   jarvis hook [--title T] working|blocked [question|permission]`
 
@@ -174,9 +174,21 @@ func runAsk(args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ExitOnError)
 	title := fs.String("title", "", "task title (default: the request's first line)")
 	kind := fs.String("kind", string(task.Research), "dev, review, or research")
+	var repos []string
+	fs.Func("repo", "local repository the task reads; repeatable", func(p string) error {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return err
+		}
+		if abs, err = filepath.EvalSymlinks(abs); err != nil {
+			return err
+		}
+		repos = append(repos, abs)
+		return nil
+	})
 	fs.Parse(args)
 	t, err := daemon.NewClient(home()).Ask(context.Background(), daemon.AskRequest{
-		Request: strings.Join(fs.Args(), " "), Title: *title, Kind: *kind,
+		Request: strings.Join(fs.Args(), " "), Title: *title, Kind: *kind, Repos: repos,
 	})
 	if err != nil {
 		return err

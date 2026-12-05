@@ -74,6 +74,52 @@ func TestTaskRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRepoMountsRoundTrip(t *testing.T) {
+	s, _ := openTemp(t)
+	bare := newTask("t-bare")
+	mounted := newTask("t-mounted")
+	mounted.CreatedAt = bare.CreatedAt.Add(time.Second)
+	mounted.Repos = []task.RepoMount{
+		{Name: "zeta", Source: "/src/zeta", Mode: task.ReadOnly},
+		{Name: "alpha", Source: "/src/alpha", Mode: task.ReadOnly},
+	}
+	for _, tk := range []task.Task{bare, mounted} {
+		if err := s.Insert(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := s.Get(ctx, mounted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, mounted) {
+		t.Errorf("Get = %+v\nwant %+v", got, mounted)
+	}
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(list, []task.Task{bare, mounted}) {
+		t.Errorf("List = %+v", list)
+	}
+}
+
+func TestInsertWithDuplicateRepoNameStoresNothing(t *testing.T) {
+	s, _ := openTemp(t)
+	tk := newTask("t-dup")
+	tk.Repos = []task.RepoMount{
+		{Name: "repo", Source: "/a/repo", Mode: task.ReadOnly},
+		{Name: "repo", Source: "/b/repo", Mode: task.ReadOnly},
+	}
+	if err := s.Insert(ctx, tk); err == nil {
+		t.Fatal("Insert with duplicate repo names succeeded")
+	}
+	if _, err := s.Get(ctx, tk.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get after failed Insert: err = %v, want ErrNotFound", err)
+	}
+}
+
 func TestArtifactKeyUniqueAcrossTasks(t *testing.T) {
 	s, _ := openTemp(t)
 	for _, id := range []task.ID{"t-a", "t-b"} {

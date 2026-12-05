@@ -38,11 +38,13 @@ Reply to the user in the language they use.
 6. Register it:
 
    ```sh
-   jarvis ask --title "<title>" --kind <kind> -- "$(cat <<'EOF'
+   jarvis ask --title "<title>" --kind <kind> --repo <path> -- "$(cat <<'EOF'
    <request>
    EOF
    )"
    ```
+
+   Pass every local repository path the task needs with its own `--repo <path>`, so the task session can read it without a prompt. A repository known only as `owner/repo`, with no local clone, stays in the request text.
 
    Register one task per independent request.
 
