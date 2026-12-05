@@ -40,3 +40,20 @@ func TestAskRejectsBadRepos(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareHomeRestrictsExistingHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "jarvis")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareHome(home); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o700 {
+		t.Errorf("home mode = %o, want 700", got)
+	}
+}

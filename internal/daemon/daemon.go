@@ -33,10 +33,20 @@ type AskRequest struct {
 	Repos   []string
 }
 
+func PrepareHome(home string) error {
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		return err
+	}
+	return os.MkdirAll(filepath.Join(home, "tasks"), 0o755)
+}
+
 func Run(ctx context.Context, cfg Config) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if err := os.MkdirAll(filepath.Join(cfg.Home, "tasks"), 0o755); err != nil {
+	if err := PrepareHome(cfg.Home); err != nil {
 		return err
 	}
 	st, err := store.OpenOrReset(filepath.Join(cfg.Home, "jarvis.db"))

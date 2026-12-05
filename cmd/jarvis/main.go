@@ -74,11 +74,12 @@ func runInit() error {
 	if err != nil {
 		return err
 	}
+	if err := daemon.PrepareHome(h); err != nil {
+		return err
+	}
 	inboxDir := filepath.Join(h, "inbox")
-	for _, d := range []string{filepath.Join(h, "tasks"), inboxDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		return err
 	}
 	if err := inbox.Install(inboxDir); err != nil {
 		return err
