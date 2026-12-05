@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/monochromegane/jarvis/internal/daemon/store"
 )
 
 func TestAskRejectsBadRepos(t *testing.T) {
@@ -55,5 +57,34 @@ func TestPrepareHomeRestrictsExistingHome(t *testing.T) {
 	}
 	if got := fi.Mode().Perm(); got != 0o700 {
 		t.Errorf("home mode = %o, want 700", got)
+	}
+}
+
+func TestAskLeavesNoTaskWhenRexFails(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "rex"), []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	home := t.TempDir()
+	st, err := store.OpenOrReset(filepath.Join(home, "jarvis.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &server{cfg: Config{Home: home}, store: st}
+
+	body, _ := json.Marshal(AskRequest{Request: "look into it", Kind: "research"})
+	w := httptest.NewRecorder()
+	s.handleAsk(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusInternalServerError, w.Body)
+	}
+	ts, err := st.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 0 {
+		t.Errorf("tasks = %+v, want none", ts)
 	}
 }

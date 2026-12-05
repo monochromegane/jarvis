@@ -24,7 +24,7 @@ import (
 const usage = `usage:
   jarvis init
   jarvis up
-  jarvis daemon [--claude-args ARGS]
+  jarvis daemon [-- CLAUDE_ARG...]
   jarvis ask [--title T] [--kind dev|review|research] [--repo PATH]... REQUEST
   jarvis inbox
   jarvis hook [--title T] working|blocked [question|permission]`
@@ -165,15 +165,10 @@ func executable() (string, error) {
 
 func runDaemon(args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	claudeArgs := fs.String("claude-args", "", "extra claude flags, split on spaces, such as \"--model haiku\"")
 	fs.Parse(args)
-	bin, err := executable()
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return daemon.Run(ctx, daemon.Config{Home: home(), JarvisBin: bin, ClaudeArgs: strings.Fields(*claudeArgs)})
+	return daemon.Run(ctx, daemon.Config{Home: home(), ClaudeArgs: fs.Args()})
 }
 
 func runAsk(args []string) error {

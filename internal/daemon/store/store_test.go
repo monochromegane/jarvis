@@ -41,32 +41,27 @@ func TestTaskRoundTrip(t *testing.T) {
 	child := newTask("t-a-created-second")
 	child.Parent = &parent.ID
 	child.CreatedAt = parent.CreatedAt.Add(500 * time.Millisecond)
+	child.UpdatedAt = child.CreatedAt.Add(time.Minute)
+	child.Phase = task.Active
+	child.Session = &task.SessionRef{RexSession: "session:1", RexWindow: "window:1", RexBlock: "block:1", ClaudeID: "c0ffee"}
 	for _, tk := range []task.Task{parent, child} {
 		if err := s.Insert(ctx, tk); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	ref := task.SessionRef{RexSession: "session:1", RexWindow: "window:1", RexBlock: "block:1", ClaudeID: "c0ffee"}
-	later := child.CreatedAt.Add(time.Minute)
-	if err := s.Activate(ctx, child.ID, ref, later); err != nil {
-		t.Fatal(err)
-	}
-	want := child
-	want.Phase, want.Session, want.UpdatedAt = task.Active, &ref, later
-
 	got, err := s.Get(ctx, child.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Get = %+v\nwant %+v", got, want)
+	if !reflect.DeepEqual(got, child) {
+		t.Errorf("Get = %+v\nwant %+v", got, child)
 	}
 	list, err := s.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(list, []task.Task{parent, want}) {
+	if !reflect.DeepEqual(list, []task.Task{parent, child}) {
 		t.Errorf("List = %+v", list)
 	}
 	if _, err := s.Get(ctx, "t-missing"); !errors.Is(err, store.ErrNotFound) {
@@ -200,14 +195,13 @@ func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
 	open := task.SessionRef{RexSession: "session:open", RexWindow: "window:2", RexBlock: "block:2"}
 	parent, child, other, queued := newTask("t-parent"), newTask("t-child"), newTask("t-other"), newTask("t-queued")
 	child.Parent = &parent.ID
+	refs := map[task.ID]task.SessionRef{parent.ID: closed, child.ID: closed, other.ID: open}
 	for i, tk := range []task.Task{parent, child, other, queued} {
 		tk.CreatedAt = tk.CreatedAt.Add(time.Duration(i) * time.Second)
-		if err := s.Insert(ctx, tk); err != nil {
-			t.Fatal(err)
+		if ref, ok := refs[tk.ID]; ok {
+			tk.Phase, tk.Session = task.Active, &ref
 		}
-	}
-	for id, ref := range map[task.ID]task.SessionRef{parent.ID: closed, child.ID: closed, other.ID: open} {
-		if err := s.Activate(ctx, id, ref, parent.CreatedAt); err != nil {
+		if err := s.Insert(ctx, tk); err != nil {
 			t.Fatal(err)
 		}
 	}

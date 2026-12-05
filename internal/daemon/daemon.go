@@ -20,7 +20,6 @@ import (
 
 type Config struct {
 	Home       string
-	JarvisBin  string
 	ClaudeArgs []string
 }
 
@@ -165,14 +164,8 @@ func repoMounts(paths []string) ([]task.RepoMount, error) {
 func (s *server) ask(ctx context.Context, request, title string, kind task.Kind, repos []task.RepoMount) (task.Task, error) {
 	now := time.Now()
 	id := task.NewID(now)
-	t := task.Task{
-		ID: id, Title: title, Kind: kind, Phase: task.Queued, Request: request, Repos: repos,
-		Dir: filepath.Join(s.cfg.Home, "tasks", string(id)), CreatedAt: now, UpdatedAt: now,
-	}
-	if err := s.store.Insert(ctx, t); err != nil {
-		return task.Task{}, err
-	}
-	settings, err := writeSettings(t.Dir, s.cfg.JarvisBin, title)
+	dir := filepath.Join(s.cfg.Home, "tasks", string(id))
+	settings, err := writeSettings(dir, title)
 	if err != nil {
 		return task.Task{}, err
 	}
@@ -183,20 +176,25 @@ func (s *server) ask(ctx context.Context, request, title string, kind task.Kind,
 	}
 	// claude's --add-dir is variadic and would take the request as another directory without "--".
 	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settings, "--", request)
-	created, err := rex.New(ctx, title, t.Dir, cmd)
+	created, err := rex.New(ctx, title, dir, cmd)
 	if err != nil {
+		os.RemoveAll(dir)
 		return task.Task{}, err
 	}
-	ref := task.SessionRef{RexSession: created.Session, RexWindow: created.Window, RexBlock: created.Block, ClaudeID: claudeID}
-	if err := s.store.Activate(ctx, id, ref, time.Now()); err != nil {
+	t := task.Task{
+		ID: id, Title: title, Kind: kind, Phase: task.Active, Request: request, Repos: repos, Dir: dir,
+		Session:   &task.SessionRef{RexSession: created.Session, RexWindow: created.Window, RexBlock: created.Block, ClaudeID: claudeID},
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.store.Insert(ctx, t); err != nil {
 		return task.Task{}, err
 	}
 	return s.store.Get(ctx, id)
 }
 
-func writeSettings(dir, jarvisBin, title string) (string, error) {
+func writeSettings(dir, title string) (string, error) {
 	hookCmd := func(args ...string) []map[string]any {
-		cmd := shellQuote(jarvisBin) + " hook --title " + shellQuote(title) + " " + strings.Join(args, " ")
+		cmd := "jarvis hook --title " + shellQuote(title) + " " + strings.Join(args, " ")
 		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": cmd}}}}
 	}
 	permission := hookCmd("blocked", "permission")

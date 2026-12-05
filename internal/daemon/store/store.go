@@ -120,18 +120,6 @@ func (s *Store) Insert(ctx context.Context, t task.Task) error {
 	return tx.Commit()
 }
 
-func (s *Store) Activate(ctx context.Context, id task.ID, ref task.SessionRef, now time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET phase = ?, rex_session = ?, rex_window = ?, rex_block = ?, claude_id = ?, updated_at = ? WHERE id = ?`,
-		task.Active, ref.RexSession, ref.RexWindow, ref.RexBlock, ref.ClaudeID, sortableTime(now), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET phase = ?, updated_at = ? WHERE rex_session = ? AND phase = ?`,
 		task.Done, sortableTime(now), session, task.Active)
