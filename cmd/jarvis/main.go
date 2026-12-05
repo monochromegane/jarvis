@@ -16,11 +16,13 @@ import (
 	"github.com/monochromegane/jarvis/internal/daemon"
 	"github.com/monochromegane/jarvis/internal/hook"
 	"github.com/monochromegane/jarvis/internal/inbox"
+	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
 
 const usage = `usage:
   jarvis init
+  jarvis up
   jarvis daemon [--claude-args ARGS]
   jarvis ask [--title T] [--kind dev|review|research] REQUEST
   jarvis inbox
@@ -40,6 +42,8 @@ func main() {
 	switch cmd {
 	case "init":
 		err = runInit()
+	case "up":
+		err = runUp()
 	case "daemon":
 		err = runDaemon(args)
 	case "ask":
@@ -106,19 +110,59 @@ func runInit() error {
 			return fmt.Errorf("%s is still not trusted by Claude; run jarvis init again and choose yes", h)
 		}
 	}
-	fmt.Printf("Next: run claude in %s\n", inboxDir)
+	fmt.Println("Next: run jarvis up")
 	return nil
+}
+
+func runUp() error {
+	h, err := filepath.Abs(home())
+	if err != nil {
+		return err
+	}
+	inboxDir := filepath.Join(h, "inbox")
+	if _, err := os.Stat(filepath.Join(inboxDir, "CLAUDE.md")); err != nil {
+		return fmt.Errorf("%s is not set up; run jarvis init first: %w", inboxDir, err)
+	}
+	ctx := context.Background()
+	const label = "JARVIS"
+	if _, ok, err := rex.FindSession(ctx, label); err != nil {
+		return err
+	} else if ok {
+		fmt.Printf("The %s session is already open in Rex\n", label)
+		return nil
+	}
+	bin, err := executable()
+	if err != nil {
+		return err
+	}
+	env := []string{"env", "JARVIS_HOME=" + h}
+	created, err := rex.New(ctx, label, inboxDir, append(env, "claude"))
+	if err != nil {
+		return err
+	}
+	if _, err := daemon.NewClient(h).List(ctx); err == nil {
+		fmt.Println("jarvisd is already running elsewhere; not starting another")
+	} else if err := rex.Split(ctx, created.Session, created.Block, 25, append(env, bin, "daemon")); err != nil {
+		return err
+	}
+	fmt.Printf("Opened the %s session in Rex\n", label)
+	return nil
+}
+
+func executable() (string, error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(bin)
 }
 
 func runDaemon(args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
 	claudeArgs := fs.String("claude-args", "", "extra claude flags, split on spaces, such as \"--model haiku\"")
 	fs.Parse(args)
-	bin, err := os.Executable()
+	bin, err := executable()
 	if err != nil {
-		return err
-	}
-	if bin, err = filepath.EvalSymlinks(bin); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
