@@ -5,6 +5,14 @@
     "GIT_CONFIG_VALUE_0": ""
   },
   "permissions": {
+    "allow": [
+      "Bash(jarvis ws new:*)",
+      "Bash(jarvis agent send:*)",
+      "Bash(jarvis task ls)"
+    ],
+    "ask": [
+      "Bash(jarvis agent start:*)"
+    ],
     "deny": [
       "Bash(git push:*)",
       "Bash(git worktree:*)",
