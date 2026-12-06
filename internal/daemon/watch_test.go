@@ -1,6 +1,10 @@
 package daemon
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,4 +73,49 @@ func TestTabsShowBlockedWhileAnyAgentOfTheWindowIs(t *testing.T) {
 		{ws, "block:b", blocked(3 * time.Second), "⏸ task"},
 		{ws, "block:b", rex.Status{}, "task"},
 	})
+}
+
+func TestStatusEventRenamesWindowOfAgentsWorkspace(t *testing.T) {
+	rexLog := filepath.Join(t.TempDir(), "rex")
+	fakeBin(t, map[string]string{"rex": `echo "$*" >> ` + rexLog})
+	s := newTaskServer(t)
+	dir := filepath.Join(s.cfg.Home, "tasks", "t-active")
+	for _, tk := range []task.Task{
+		{ID: "t-active", Title: "fix it", Kind: task.Dev, Phase: task.Active, Request: "fix it", Dir: dir, RexSession: "session:s",
+			Workspaces: []task.Workspace{
+				{ID: "w-main", Dir: dir, RexWindow: "window:main",
+					Agents: []task.Agent{{ID: "a-main", ClaudeID: "claude-main", RexBlock: "block:main", Profile: "main"}}},
+				{ID: "w-beacon", Dir: filepath.Join(dir, "beacon"), RexWindow: "window:beacon",
+					Worktree: &task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "fix-it"},
+					Agents:   []task.Agent{{ID: "a-beacon", ClaudeID: "claude-beacon", RexBlock: "block:beacon", Profile: "main"}}},
+			},
+			CreatedAt: tabsAt, UpdatedAt: tabsAt},
+		{ID: "t-done", Title: "done", Kind: task.Dev, Phase: task.Done, Request: "done", Dir: filepath.Join(s.cfg.Home, "tasks", "t-done"), RexSession: "session:gone",
+			Workspaces: []task.Workspace{{ID: "w-done", Dir: filepath.Join(s.cfg.Home, "tasks", "t-done"), RexWindow: "window:gone",
+				Agents: []task.Agent{{ID: "a-done", ClaudeID: "claude-done", RexBlock: "block:done", Profile: "main"}}}},
+			CreatedAt: tabsAt, UpdatedAt: tabsAt},
+	} {
+		if err := s.store.Insert(t.Context(), tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &watcher{store: s.store, tabs: newTabs()}
+	for _, e := range []rex.Event{
+		rex.StatusChanged{Session: "session:s", Block: "block:beacon", Status: blocked(0)},
+		rex.StatusChanged{Session: "session:s", Block: "block:main", Status: working(time.Second)},
+		rex.StatusChanged{Session: "session:gone", Block: "block:done", Status: blocked(time.Second)},
+		rex.StatusChanged{Session: "session:s", Block: "block:other", Status: blocked(time.Second)},
+		rex.StatusRemoved{Session: "session:s", Block: "block:beacon"},
+	} {
+		w.handle(t.Context(), e)
+	}
+	b, _ := os.ReadFile(rexLog)
+	want := []string{
+		"window rename -s session:s window:beacon ⏸ beacon",
+		"window rename -s session:s window:main fix it",
+		"window rename -s session:s window:beacon beacon",
+	}
+	if got := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"); !reflect.DeepEqual(got, want) {
+		t.Errorf("rex calls = %q\nwant %q", got, want)
+	}
 }
