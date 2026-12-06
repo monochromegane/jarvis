@@ -139,18 +139,18 @@ func (s *server) handleNewTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := strings.TrimSpace(req.Request)
-	if request == "" {
-		http.Error(w, "empty request", http.StatusBadRequest)
-		return
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		if request == "" {
+			http.Error(w, "a task with no request needs a title", http.StatusBadRequest)
+			return
+		}
+		title = titleFrom(request)
 	}
 	refs, err := resolveRefs(r.Context(), req.Refs)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = titleFrom(request)
 	}
 	p, err := profile.Load(ProfilesDir(s.cfg.Home), req.Profile)
 	if err != nil {

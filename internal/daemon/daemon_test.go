@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -161,6 +162,44 @@ func TestNewTaskLaunchesClaudeWithProfile(t *testing.T) {
 	}
 	if m := settings.Hooks["Notification"][0].Matcher; m != "permission_prompt" {
 		t.Errorf("Notification matcher = %q, want permission_prompt", m)
+	}
+}
+
+func TestNewTaskWithNoRequestLaunchesIdleClaude(t *testing.T) {
+	argv := filepath.Join(t.TempDir(), "argv")
+	fakeBin(t, map[string]string{"rex": `printf '%s\n' "$@" > ` + argv + `
+` + rexNewCreated})
+	s := newTaskServer(t)
+	w := s.postTask(NewTaskRequest{Request: " \n ", Title: "Talk first", Kind: "dev", Profile: "main"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body)
+	}
+	b, _ := os.ReadFile(argv)
+	gotArgv := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if n := slices.Index(gotArgv, "--"); n < 0 || slices.Contains(gotArgv[n+1:], "--") {
+		t.Errorf("rex argv = %q, want claude after rex's -- with no prompt after a second --", gotArgv)
+	}
+	ts, err := s.store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 1 || ts[0].Title != "Talk first" || ts[0].Request != "" {
+		t.Errorf("tasks = %+v, want one titled Talk first with no request", ts)
+	}
+}
+
+func TestNewTaskWithNoRequestNeedsTitle(t *testing.T) {
+	rexLog := filepath.Join(t.TempDir(), "rex")
+	fakeBin(t, map[string]string{"rex": `echo "$*" >> ` + rexLog + `
+` + rexNewCreated})
+	s := newTaskServer(t)
+	w := s.postTask(NewTaskRequest{Request: " ", Kind: "research", Profile: "main"})
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body)
+	}
+	assertNoTask(t, s)
+	if _, err := os.Stat(rexLog); err == nil {
+		t.Errorf("rex was called")
 	}
 }
 

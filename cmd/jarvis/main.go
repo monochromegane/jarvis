@@ -27,7 +27,7 @@ const usage = `usage:
   jarvis init
   jarvis up
   jarvis daemon [-- CLAUDE_ARG...]
-  jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] REQUEST
+  jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] [REQUEST]
   jarvis task ls
   jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
   jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
@@ -221,7 +221,7 @@ func runDaemon(args []string) error {
 
 func runTaskNew(args []string) error {
 	fs := flag.NewFlagSet("task new", flag.ExitOnError)
-	title := fs.String("title", "", "task title (default: the request's first line)")
+	title := fs.String("title", "", "task title (default: the request's first line; required with no request)")
 	kind := fs.String("kind", string(task.Research), "dev, review, or research")
 	var refs []string
 	fs.Func("ref", "owner/repo the task reads, found with ghq; repeatable", func(r string) error {
