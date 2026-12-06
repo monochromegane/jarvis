@@ -23,7 +23,7 @@ func NewClient(home string) *Client {
 	}}}
 }
 
-func (c *Client) Ask(ctx context.Context, req AskRequest) (task.Task, error) {
+func (c *Client) NewTask(ctx context.Context, req NewTaskRequest) (task.Task, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return task.Task{}, err

@@ -18,35 +18,43 @@ import (
 const schema = `
 CREATE TABLE tasks (
   id          TEXT PRIMARY KEY,
-  parent_id   TEXT REFERENCES tasks(id),
   title       TEXT NOT NULL,
   kind        TEXT NOT NULL CHECK (kind IN ('dev','review','research')),
   phase       TEXT NOT NULL CHECK (phase IN ('queued','active','done','cleaned_up')),
   request     TEXT NOT NULL,
   dir         TEXT NOT NULL,
-  rex_session TEXT, rex_window TEXT, rex_block TEXT,
-  claude_id   TEXT,
+  rex_session TEXT,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
-CREATE TABLE artifacts (
-  key     TEXT PRIMARY KEY,
+CREATE TABLE refs (
   task_id TEXT NOT NULL REFERENCES tasks(id),
-  kind    TEXT NOT NULL CHECK (kind IN ('pr','issue'))
-);
-CREATE TABLE repo_mounts (
-  task_id TEXT NOT NULL REFERENCES tasks(id),
-  name    TEXT NOT NULL,
+  repo    TEXT NOT NULL,
   source  TEXT NOT NULL,
-  mode    TEXT NOT NULL CHECK (mode IN ('readonly','worktree')),
-  branch  TEXT,
-  PRIMARY KEY (task_id, name)
+  PRIMARY KEY (task_id, repo)
+);
+CREATE TABLE workspaces (
+  id         TEXT PRIMARY KEY,
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  dir        TEXT NOT NULL,
+  rex_window TEXT NOT NULL
+);
+CREATE TABLE agents (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  claude_id    TEXT NOT NULL,
+  rex_block    TEXT NOT NULL
+);
+CREATE TABLE artifacts (
+  key          TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  kind         TEXT NOT NULL CHECK (kind IN ('pr','issue'))
 );
 `
 
 var (
 	ErrNotFound      = errors.New("task not found")
-	ErrArtifactTaken = errors.New("artifact already belongs to a task")
+	ErrArtifactTaken = errors.New("artifact already belongs to a workspace")
 )
 
 var schemaVersion = int32(crc32.ChecksumIEEE([]byte(schema)))
@@ -94,28 +102,31 @@ func open(path string) (*sql.DB, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) Insert(ctx context.Context, t task.Task) error {
-	var ref task.SessionRef
-	if t.Session != nil {
-		ref = *t.Session
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
-		(id, parent_id, title, kind, phase, request, dir, rex_session, rex_window, rex_block, claude_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Parent, t.Title, t.Kind, t.Phase, t.Request, t.Dir,
-		null(string(ref.RexSession)), null(string(ref.RexWindow)), null(string(ref.RexBlock)), null(string(ref.ClaudeID)),
-		sortableTime(t.CreatedAt), sortableTime(t.UpdatedAt)); err != nil {
-		return err
-	}
-	for _, m := range t.Repos {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO repo_mounts (task_id, name, source, mode) VALUES (?, ?, ?, ?)`,
-			t.ID, m.Name, m.Source, m.Mode); err != nil {
-			return err
+	exec := func(query string, args ...any) {
+		if err == nil {
+			_, err = tx.ExecContext(ctx, query, args...)
 		}
+	}
+	exec(`INSERT INTO tasks (id, title, kind, phase, request, dir, rex_session, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, t.Kind, t.Phase, t.Request, t.Dir, null(string(t.RexSession)),
+		sortableTime(t.CreatedAt), sortableTime(t.UpdatedAt))
+	for _, r := range t.Refs {
+		exec(`INSERT INTO refs (task_id, repo, source) VALUES (?, ?, ?)`, t.ID, r.Repo, r.Source)
+	}
+	for _, w := range t.Workspaces {
+		exec(`INSERT INTO workspaces (id, task_id, dir, rex_window) VALUES (?, ?, ?, ?)`, w.ID, t.ID, w.Dir, w.RexWindow)
+		for _, a := range w.Agents {
+			exec(`INSERT INTO agents (id, workspace_id, claude_id, rex_block) VALUES (?, ?, ?, ?)`, a.ID, w.ID, a.ClaudeID, a.RexBlock)
+		}
+	}
+	if err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -126,8 +137,8 @@ func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now ti
 	return err
 }
 
-func (s *Store) AddArtifact(ctx context.Context, id task.ID, a task.Artifact) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts (key, task_id, kind) VALUES (?, ?, ?)`, a.Key(), id, a.Kind)
+func (s *Store) AddArtifact(ctx context.Context, ws task.WorkspaceID, a task.Artifact) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts (key, workspace_id, kind) VALUES (?, ?, ?)`, a.Key(), ws, a.Kind)
 	var se sqlite3.Error
 	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintPrimaryKey {
 		return ErrArtifactTaken
@@ -135,22 +146,15 @@ func (s *Store) AddArtifact(ctx context.Context, id task.ID, a task.Artifact) er
 	return err
 }
 
-const columns = `id, parent_id, title, kind, phase, request, dir, rex_session, rex_window, rex_block, claude_id, created_at, updated_at`
-
 func (s *Store) Get(ctx context.Context, id task.ID) (task.Task, error) {
-	t, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM tasks WHERE id = ?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
+	ts, err := s.list(ctx, `WHERE id = ?`, id)
+	if err != nil {
+		return task.Task{}, err
+	}
+	if len(ts) == 0 {
 		return task.Task{}, ErrNotFound
 	}
-	if err != nil {
-		return task.Task{}, err
-	}
-	repos, err := s.repos(ctx, `WHERE task_id = ?`, id)
-	if err != nil {
-		return task.Task{}, err
-	}
-	t.Repos = repos[id]
-	return t, nil
+	return ts[0], nil
 }
 
 func (s *Store) List(ctx context.Context) ([]task.Task, error) { return s.list(ctx, ``) }
@@ -160,63 +164,90 @@ func (s *Store) Active(ctx context.Context) ([]task.Task, error) {
 }
 
 func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Task, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM tasks `+where+` ORDER BY created_at, id`, args...)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var ts []task.Task
-	for rows.Next() {
-		t, err := scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		ts = append(ts, t)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	repos, err := s.repos(ctx, ``)
+	defer tx.Rollback()
+	ts, err := query(ctx, tx, `SELECT id, title, kind, phase, request, dir, rex_session, created_at, updated_at
+		FROM tasks `+where+` ORDER BY created_at, id`, args, scanTask)
 	if err != nil {
 		return nil, err
+	}
+	type ref struct {
+		task task.ID
+		task.Ref
+	}
+	refs, err := query(ctx, tx, `SELECT task_id, repo, source FROM refs ORDER BY rowid`, nil,
+		func(row scanner) (r ref, err error) { return r, row.Scan(&r.task, &r.Repo, &r.Source) })
+	if err != nil {
+		return nil, err
+	}
+	type workspace struct {
+		task task.ID
+		task.Workspace
+	}
+	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window FROM workspaces ORDER BY rowid`, nil,
+		func(row scanner) (w workspace, err error) { return w, row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow) })
+	if err != nil {
+		return nil, err
+	}
+	type agent struct {
+		ws task.WorkspaceID
+		task.Agent
+	}
+	agents, err := query(ctx, tx, `SELECT workspace_id, id, claude_id, rex_block FROM agents ORDER BY rowid`, nil,
+		func(row scanner) (a agent, err error) { return a, row.Scan(&a.ws, &a.ID, &a.ClaudeID, &a.RexBlock) })
+	if err != nil {
+		return nil, err
+	}
+
+	agentsOf := map[task.WorkspaceID][]task.Agent{}
+	for _, a := range agents {
+		agentsOf[a.ws] = append(agentsOf[a.ws], a.Agent)
+	}
+	refsOf := map[task.ID][]task.Ref{}
+	for _, r := range refs {
+		refsOf[r.task] = append(refsOf[r.task], r.Ref)
+	}
+	wssOf := map[task.ID][]task.Workspace{}
+	for _, w := range wss {
+		w.Agents = agentsOf[w.ID]
+		wssOf[w.task] = append(wssOf[w.task], w.Workspace)
 	}
 	for i := range ts {
-		ts[i].Repos = repos[ts[i].ID]
+		ts[i].Refs = refsOf[ts[i].ID]
+		ts[i].Workspaces = wssOf[ts[i].ID]
 	}
 	return ts, nil
 }
 
-func (s *Store) repos(ctx context.Context, where string, args ...any) (map[task.ID][]task.RepoMount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT task_id, name, source, mode FROM repo_mounts `+where+` ORDER BY rowid`, args...)
+type scanner interface{ Scan(...any) error }
+
+func query[T any](ctx context.Context, tx *sql.Tx, q string, args []any, scan func(scanner) (T, error)) ([]T, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	repos := map[task.ID][]task.RepoMount{}
+	var out []T
 	for rows.Next() {
-		var (
-			id   task.ID
-			m    task.RepoMount
-			mode string
-		)
-		if err := rows.Scan(&id, &m.Name, &m.Source, &mode); err != nil {
+		v, err := scan(rows)
+		if err != nil {
 			return nil, err
 		}
-		if m.Mode, err = task.ParseRepoMode(mode); err != nil {
-			return nil, err
-		}
-		repos[id] = append(repos[id], m)
+		out = append(out, v)
 	}
-	return repos, rows.Err()
+	return out, rows.Err()
 }
 
-func scan(row interface{ Scan(...any) error }) (task.Task, error) {
+func scanTask(row scanner) (task.Task, error) {
 	var (
 		t                                 task.Task
-		parent, sess, win, blk, claude    sql.NullString
+		sess                              sql.NullString
 		kind, phase, createdAt, updatedAt string
 	)
-	if err := row.Scan(&t.ID, &parent, &t.Title, &kind, &phase, &t.Request, &t.Dir, &sess, &win, &blk, &claude, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&t.ID, &t.Title, &kind, &phase, &t.Request, &t.Dir, &sess, &createdAt, &updatedAt); err != nil {
 		return task.Task{}, err
 	}
 	var err error
@@ -232,18 +263,7 @@ func scan(row interface{ Scan(...any) error }) (task.Task, error) {
 	if t.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt); err != nil {
 		return task.Task{}, err
 	}
-	if parent.Valid {
-		p := task.ID(parent.String)
-		t.Parent = &p
-	}
-	if sess.Valid {
-		t.Session = &task.SessionRef{
-			RexSession: rex.SessionID(sess.String),
-			RexWindow:  rex.WindowID(win.String),
-			RexBlock:   rex.BlockID(blk.String),
-			ClaudeID:   task.ClaudeID(claude.String),
-		}
-	}
+	t.RexSession = rex.SessionID(sess.String)
 	return t, nil
 }
 

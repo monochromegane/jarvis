@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
+	"github.com/monochromegane/jarvis/internal/ghq"
 	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -25,11 +26,11 @@ type Config struct {
 
 func SocketPath(home string) string { return filepath.Join(home, "jarvisd.sock") }
 
-type AskRequest struct {
+type NewTaskRequest struct {
 	Request string
 	Title   string
 	Kind    string
-	Repos   []string
+	Refs    []string
 }
 
 func PrepareHome(home string) error {
@@ -77,7 +78,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 	s := &server{cfg: cfg, store: st}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /tasks", s.handleAsk)
+	mux.HandleFunc("POST /tasks", s.handleNewTask)
 	mux.HandleFunc("GET /tasks", s.handleList)
 	srv := &http.Server{Handler: mux}
 	go func() {
@@ -95,8 +96,8 @@ type server struct {
 	store *store.Store
 }
 
-func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
-	var req AskRequest
+func (s *server) handleNewTask(w http.ResponseWriter, r *http.Request) {
+	var req NewTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -111,7 +112,7 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty request", http.StatusBadRequest)
 		return
 	}
-	repos, err := repoMounts(req.Repos)
+	refs, err := resolveRefs(r.Context(), req.Refs)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -120,7 +121,7 @@ func (s *server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = titleFrom(request)
 	}
-	t, err := s.ask(context.WithoutCancel(r.Context()), request, title, kind, repos)
+	t, err := s.newTask(context.WithoutCancel(r.Context()), request, title, kind, refs)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -137,31 +138,28 @@ func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(ts)
 }
 
-func repoMounts(paths []string) ([]task.RepoMount, error) {
-	var repos []task.RepoMount
-	seen := map[string]bool{}
-	for _, p := range paths {
-		if !filepath.IsAbs(p) {
-			return nil, fmt.Errorf("repo %q is not an absolute path", p)
-		}
-		fi, err := os.Stat(p)
+func resolveRefs(ctx context.Context, repos []string) ([]task.Ref, error) {
+	var refs []task.Ref
+	seen := map[task.Repo]bool{}
+	for _, s := range repos {
+		repo, err := task.ParseRepo(s)
 		if err != nil {
 			return nil, err
 		}
-		if !fi.IsDir() {
-			return nil, fmt.Errorf("repo %s is not a directory", p)
+		if seen[repo] {
+			return nil, fmt.Errorf("%s is given twice", repo)
 		}
-		name := filepath.Base(p)
-		if seen[name] {
-			return nil, fmt.Errorf("two repos are named %q", name)
+		seen[repo] = true
+		source, err := ghq.Find(ctx, repo)
+		if err != nil {
+			return nil, err
 		}
-		seen[name] = true
-		repos = append(repos, task.RepoMount{Name: name, Source: filepath.Clean(p), Mode: task.ReadOnly})
+		refs = append(refs, task.Ref{Repo: repo, Source: source})
 	}
-	return repos, nil
+	return refs, nil
 }
 
-func (s *server) ask(ctx context.Context, request, title string, kind task.Kind, repos []task.RepoMount) (task.Task, error) {
+func (s *server) newTask(ctx context.Context, request, title string, kind task.Kind, refs []task.Ref) (task.Task, error) {
 	now := time.Now()
 	id := task.NewID(now)
 	dir := filepath.Join(s.cfg.Home, "tasks", string(id))
@@ -171,8 +169,8 @@ func (s *server) ask(ctx context.Context, request, title string, kind task.Kind,
 	}
 	claudeID := newUUID()
 	cmd := append([]string{"claude"}, s.cfg.ClaudeArgs...)
-	for _, m := range repos {
-		cmd = append(cmd, "--add-dir", m.Source)
+	for _, r := range refs {
+		cmd = append(cmd, "--add-dir", r.Source)
 	}
 	// claude's --add-dir is variadic and would take the request as another directory without "--".
 	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settings, "--", request)
@@ -182,8 +180,12 @@ func (s *server) ask(ctx context.Context, request, title string, kind task.Kind,
 		return task.Task{}, err
 	}
 	t := task.Task{
-		ID: id, Title: title, Kind: kind, Phase: task.Active, Request: request, Repos: repos, Dir: dir,
-		Session:   &task.SessionRef{RexSession: created.Session, RexWindow: created.Window, RexBlock: created.Block, ClaudeID: claudeID},
+		ID: id, Title: title, Kind: kind, Phase: task.Active, Request: request, Dir: dir, Refs: refs,
+		RexSession: created.Session,
+		Workspaces: []task.Workspace{{
+			ID: task.NewWorkspaceID(), Dir: dir, RexWindow: created.Window,
+			Agents: []task.Agent{{ID: task.NewAgentID(), ClaudeID: claudeID, RexBlock: created.Block}},
+		}},
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.store.Insert(ctx, t); err != nil {

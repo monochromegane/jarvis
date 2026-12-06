@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -25,8 +26,8 @@ const usage = `usage:
   jarvis init
   jarvis up
   jarvis daemon [-- CLAUDE_ARG...]
-  jarvis ask [--title T] [--kind dev|review|research] [--repo PATH]... REQUEST
-  jarvis inbox
+  jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... REQUEST
+  jarvis task ls
   jarvis hook [--title T] working|blocked [question|permission]`
 
 func main() {
@@ -47,11 +48,12 @@ func main() {
 		err = runUp()
 	case "daemon":
 		err = runDaemon(args)
-	case "ask":
-		err = runAsk(args)
-	case "inbox":
-		err = runInbox()
+	case "task":
+		err = runTask(args)
 	default:
+		err = errUsage
+	}
+	if errors.Is(err, errUsage) {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
@@ -59,6 +61,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "jarvis:", err)
 		os.Exit(1)
 	}
+}
+
+var errUsage = errors.New("usage")
+
+func runTask(args []string) error {
+	if len(args) == 0 {
+		return errUsage
+	}
+	switch args[0] {
+	case "new":
+		return runTaskNew(args[1:])
+	case "ls":
+		return runTaskLs()
+	}
+	return errUsage
 }
 
 func home() string {
@@ -85,7 +102,7 @@ func runInit() error {
 		return err
 	}
 	if _, err := exec.LookPath("jarvis"); err != nil {
-		fmt.Fprintln(os.Stderr, "warning: jarvis is not on PATH; the inbox skill runs `jarvis ask` from PATH")
+		fmt.Fprintln(os.Stderr, "warning: jarvis is not on PATH; the inbox skill runs `jarvis task new` from PATH")
 	}
 	trusted, err := claude.Trusted(h)
 	if err != nil {
@@ -141,7 +158,7 @@ func runUp() error {
 	}
 	env := []string{"env", "JARVIS_HOME=" + h}
 	inboxClaude := []string{"claude", "--permission-mode", "dontAsk",
-		"--allowedTools", "Skill(jarvis-ask)", "Bash(jarvis ask:*)", "Bash(jarvis inbox)"}
+		"--allowedTools", "Skill(jarvis-ask)", "Bash(jarvis task new:*)", "Bash(jarvis task ls)"}
 	created, err := rex.New(ctx, label, inboxDir, append(env, inboxClaude...))
 	if err != nil {
 		return err
@@ -171,25 +188,18 @@ func runDaemon(args []string) error {
 	return daemon.Run(ctx, daemon.Config{Home: home(), ClaudeArgs: fs.Args()})
 }
 
-func runAsk(args []string) error {
-	fs := flag.NewFlagSet("ask", flag.ExitOnError)
+func runTaskNew(args []string) error {
+	fs := flag.NewFlagSet("task new", flag.ExitOnError)
 	title := fs.String("title", "", "task title (default: the request's first line)")
 	kind := fs.String("kind", string(task.Research), "dev, review, or research")
-	var repos []string
-	fs.Func("repo", "local repository the task reads; repeatable", func(p string) error {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return err
-		}
-		if abs, err = filepath.EvalSymlinks(abs); err != nil {
-			return err
-		}
-		repos = append(repos, abs)
+	var refs []string
+	fs.Func("ref", "owner/repo the task reads, found with ghq; repeatable", func(r string) error {
+		refs = append(refs, r)
 		return nil
 	})
 	fs.Parse(args)
-	t, err := daemon.NewClient(home()).Ask(context.Background(), daemon.AskRequest{
-		Request: strings.Join(fs.Args(), " "), Title: *title, Kind: *kind, Repos: repos,
+	t, err := daemon.NewClient(home()).NewTask(context.Background(), daemon.NewTaskRequest{
+		Request: strings.Join(fs.Args(), " "), Title: *title, Kind: *kind, Refs: refs,
 	})
 	if err != nil {
 		return err
@@ -198,19 +208,30 @@ func runAsk(args []string) error {
 	return nil
 }
 
-func runInbox() error {
+func runTaskLs() error {
 	ts, err := daemon.NewClient(home()).List(context.Background())
 	if err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tTITLE\tKIND\tPHASE\tREX SESSION")
+	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tAGENT")
 	for _, t := range ts {
-		sess := "-"
-		if t.Session != nil {
-			sess = string(t.Session.RexSession)
+		taskCols := fmt.Sprintf("%s\t%s\t%s\t%s", t.ID, t.Title, t.Kind, t.Phase)
+		row := func(ws, agent string) {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", taskCols, ws, agent)
+			taskCols = "\t\t\t"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.Title, t.Kind, t.Phase, sess)
+		if len(t.Workspaces) == 0 {
+			row("-", "-")
+		}
+		for _, ws := range t.Workspaces {
+			if len(ws.Agents) == 0 {
+				row(string(ws.ID), "-")
+			}
+			for _, a := range ws.Agents {
+				row(string(ws.ID), string(a.ID))
+			}
+		}
 	}
 	return w.Flush()
 }

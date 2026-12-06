@@ -68,17 +68,20 @@ func (w *watcher) reconcile(ctx context.Context) {
 		return
 	}
 	for _, t := range ts {
-		ref := t.Session
-		if !live[ref.RexSession] {
-			w.finish(ctx, ref.RexSession)
+		if !live[t.RexSession] {
+			w.finish(ctx, t.RexSession)
 			continue
 		}
-		st, err := rex.ProgramStatus(ctx, ref.RexSession, ref.RexBlock)
-		if err != nil {
-			log.Print(err)
-			continue
+		for _, ws := range t.Workspaces {
+			for _, a := range ws.Agents {
+				st, err := rex.ProgramStatus(ctx, t.RexSession, a.RexBlock)
+				if err != nil {
+					log.Print(err)
+					continue
+				}
+				w.show(ctx, t, ws, a, st)
+			}
 		}
-		w.show(ctx, t, st)
 	}
 }
 
@@ -110,21 +113,24 @@ func (w *watcher) showBlock(ctx context.Context, b rex.BlockID, st rex.Status) {
 		return
 	}
 	for _, t := range ts {
-		if t.Session.RexBlock == b {
-			w.show(ctx, t, st)
+		for _, ws := range t.Workspaces {
+			for _, a := range ws.Agents {
+				if a.RexBlock == b {
+					w.show(ctx, t, ws, a, st)
+				}
+			}
 		}
 	}
 }
 
-func (w *watcher) show(ctx context.Context, t task.Task, st rex.Status) {
-	ref := t.Session
-	label, ok := w.tabs.update(ref.RexBlock, t.Title, st)
+func (w *watcher) show(ctx context.Context, t task.Task, ws task.Workspace, a task.Agent, st rex.Status) {
+	label, ok := w.tabs.update(a.RexBlock, t.Title, st)
 	if !ok {
 		return
 	}
-	if err := rex.RenameWindow(ctx, ref.RexSession, ref.RexWindow, label); err != nil {
+	if err := rex.RenameWindow(ctx, t.RexSession, ws.RexWindow, label); err != nil {
 		log.Print(err)
-		delete(w.tabs.labels, ref.RexBlock)
+		delete(w.tabs.labels, a.RexBlock)
 	}
 }
 

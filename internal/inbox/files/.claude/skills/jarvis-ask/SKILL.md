@@ -1,7 +1,7 @@
 ---
 name: jarvis-ask
 description: Register a request as a JARVIS task. Use when the user in the JARVIS inbox asks for work to be done, such as development, a PR review, research across repositories, or acting on a pasted Slack thread.
-allowed-tools: Bash(jarvis ask:*), Bash(jarvis inbox)
+allowed-tools: Bash(jarvis task new:*), Bash(jarvis task ls)
 ---
 
 # jarvis-ask
@@ -14,7 +14,7 @@ Reply to the user in the language they use.
 
 1. Pin down the request:
    - the outcome the user wants
-   - the repositories involved, as local paths or `owner/repo`
+   - the repositories involved, as `owner/repo`
    - links (PRs, issues, docs)
    - any material the user pasted, such as a Slack thread
    - what done looks like
@@ -38,16 +38,16 @@ Reply to the user in the language they use.
 6. Register it:
 
    ```sh
-   jarvis ask --title "<title>" --kind <kind> --repo <path> -- "$(cat <<'EOF'
+   jarvis task new --title "<title>" --kind <kind> --ref <owner/repo> -- "$(cat <<'EOF'
    <request>
    EOF
    )"
    ```
 
-   Pass every local repository path the task needs with its own `--repo <path>`, so the task session can read it without a prompt. A repository known only as `owner/repo`, with no local clone, stays in the request text.
+   Pass every repository the task needs with its own `--ref <owner/repo>`, so the task session can read its local clone without a prompt. If the user gave a local path, use the `owner/repo` of its clone. If `jarvis task new` fails because a repository has no local clone, drop that `--ref`, keep the repository in the request text, and tell the user.
 
    Register one task per independent request.
 
-7. Tell the user the task ID that `jarvis ask` prints. If it fails because jarvisd is unreachable, tell the user to start `jarvis daemon`.
+7. Tell the user the task ID that `jarvis task new` prints. If it fails because jarvisd is unreachable, tell the user to start `jarvis daemon`.
 
-Use `jarvis inbox` to list existing tasks when the user asks about them or a request may duplicate one.
+Use `jarvis task ls` to list existing tasks when the user asks about them or a request may duplicate one.

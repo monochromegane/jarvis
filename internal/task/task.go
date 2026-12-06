@@ -4,17 +4,28 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/rex"
 )
 
-type ID string
+type (
+	ID          string
+	WorkspaceID string
+	AgentID     string
+)
 
-func NewID(now time.Time) ID {
+func NewID(now time.Time) ID { return ID("t-" + now.Format("20060102") + "-" + randomHex()) }
+
+func NewWorkspaceID() WorkspaceID { return WorkspaceID("w-" + randomHex()) }
+
+func NewAgentID() AgentID { return AgentID("a-" + randomHex()) }
+
+func randomHex() string {
 	b := make([]byte, 4)
 	rand.Read(b)
-	return ID("t-" + now.Format("20060102") + "-" + hex.EncodeToString(b))
+	return hex.EncodeToString(b)
 }
 
 type Kind string
@@ -60,50 +71,53 @@ func (p *Phase) UnmarshalText(b []byte) (err error) {
 	return err
 }
 
-type ClaudeID string
+type Repo string
 
-type SessionRef struct {
-	RexSession rex.SessionID
-	RexWindow  rex.WindowID
-	RexBlock   rex.BlockID
-	ClaudeID   ClaudeID
-}
-
-type Task struct {
-	ID        ID
-	Parent    *ID
-	Title     string
-	Kind      Kind
-	Phase     Phase
-	Request   string
-	Dir       string
-	Repos     []RepoMount
-	Session   *SessionRef
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-type RepoMode string
-
-const ReadOnly RepoMode = "readonly"
-
-func ParseRepoMode(s string) (RepoMode, error) {
-	switch m := RepoMode(s); m {
-	case ReadOnly:
-		return m, nil
+func ParseRepo(s string) (Repo, error) {
+	owner, name, ok := strings.Cut(s, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", fmt.Errorf("invalid repository %q: want owner/repo", s)
 	}
-	return "", fmt.Errorf("invalid repo mode %q", s)
+	return Repo(s), nil
 }
 
-func (m *RepoMode) UnmarshalText(b []byte) (err error) {
-	*m, err = ParseRepoMode(string(b))
+func (r *Repo) UnmarshalText(b []byte) (err error) {
+	*r, err = ParseRepo(string(b))
 	return err
 }
 
-type RepoMount struct {
-	Name   string
+type ClaudeID string
+
+type Task struct {
+	ID         ID
+	Title      string
+	Kind       Kind
+	Phase      Phase
+	Request    string
+	Dir        string
+	Refs       []Ref
+	RexSession rex.SessionID
+	Workspaces []Workspace
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type Ref struct {
+	Repo   Repo
 	Source string
-	Mode   RepoMode
+}
+
+type Workspace struct {
+	ID        WorkspaceID
+	Dir       string
+	RexWindow rex.WindowID
+	Agents    []Agent
+}
+
+type Agent struct {
+	ID       AgentID
+	ClaudeID ClaudeID
+	RexBlock rex.BlockID
 }
 
 type ArtifactKind string
@@ -115,7 +129,7 @@ const (
 
 type Artifact struct {
 	Kind   ArtifactKind
-	Repo   string
+	Repo   Repo
 	Number int
 }
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
+	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
 
@@ -35,33 +36,45 @@ func newTask(id task.ID) task.Task {
 	}
 }
 
-func TestTaskRoundTrip(t *testing.T) {
+func started(tk task.Task, n string) task.Task {
+	tk.Phase = task.Active
+	tk.RexSession = rex.SessionID("session:" + n)
+	tk.Workspaces = []task.Workspace{{
+		ID: task.WorkspaceID("w-" + n), Dir: tk.Dir, RexWindow: rex.WindowID("window:" + n),
+		Agents: []task.Agent{{ID: task.AgentID("a-" + n), ClaudeID: task.ClaudeID("claude-" + n), RexBlock: rex.BlockID("block:" + n)}},
+	}}
+	return tk
+}
+
+func TestTaskTreeRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
-	parent := newTask("t-z-created-first")
-	child := newTask("t-a-created-second")
-	child.Parent = &parent.ID
-	child.CreatedAt = parent.CreatedAt.Add(500 * time.Millisecond)
-	child.UpdatedAt = child.CreatedAt.Add(time.Minute)
-	child.Phase = task.Active
-	child.Session = &task.SessionRef{RexSession: "session:1", RexWindow: "window:1", RexBlock: "block:1", ClaudeID: "c0ffee"}
-	for _, tk := range []task.Task{parent, child} {
-		if err := s.Insert(ctx, tk); err != nil {
+	queued := newTask("t-z-created-first")
+	tk := started(newTask("t-a-created-second"), "1")
+	tk.CreatedAt = queued.CreatedAt.Add(500 * time.Millisecond)
+	tk.UpdatedAt = tk.CreatedAt.Add(time.Minute)
+	tk.Refs = []task.Ref{{Repo: "owner/zeta", Source: "/src/zeta"}, {Repo: "owner/alpha", Source: "/src/alpha"}}
+	tk.Workspaces = append(tk.Workspaces, task.Workspace{
+		ID: "w-2", Dir: "/wt/2", RexWindow: "window:2",
+		Agents: []task.Agent{{ID: "a-2", ClaudeID: "claude-2", RexBlock: "block:2"}, {ID: "a-3", ClaudeID: "claude-3", RexBlock: "block:3"}},
+	}, task.Workspace{ID: "w-3", Dir: "/wt/3", RexWindow: "window:3"})
+	for _, x := range []task.Task{queued, tk} {
+		if err := s.Insert(ctx, x); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	got, err := s.Get(ctx, child.ID)
+	got, err := s.Get(ctx, tk.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, child) {
-		t.Errorf("Get = %+v\nwant %+v", got, child)
+	if !reflect.DeepEqual(got, tk) {
+		t.Errorf("Get = %+v\nwant %+v", got, tk)
 	}
 	list, err := s.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(list, []task.Task{parent, child}) {
+	if !reflect.DeepEqual(list, []task.Task{queued, tk}) {
 		t.Errorf("List = %+v", list)
 	}
 	if _, err := s.Get(ctx, "t-missing"); !errors.Is(err, store.ErrNotFound) {
@@ -69,68 +82,37 @@ func TestTaskRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRepoMountsRoundTrip(t *testing.T) {
+func TestInsertWithDuplicateRefStoresNothing(t *testing.T) {
 	s, _ := openTemp(t)
-	bare := newTask("t-bare")
-	mounted := newTask("t-mounted")
-	mounted.CreatedAt = bare.CreatedAt.Add(time.Second)
-	mounted.Repos = []task.RepoMount{
-		{Name: "zeta", Source: "/src/zeta", Mode: task.ReadOnly},
-		{Name: "alpha", Source: "/src/alpha", Mode: task.ReadOnly},
-	}
-	for _, tk := range []task.Task{bare, mounted} {
-		if err := s.Insert(ctx, tk); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	got, err := s.Get(ctx, mounted.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, mounted) {
-		t.Errorf("Get = %+v\nwant %+v", got, mounted)
-	}
-	list, err := s.List(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(list, []task.Task{bare, mounted}) {
-		t.Errorf("List = %+v", list)
-	}
-}
-
-func TestInsertWithDuplicateRepoNameStoresNothing(t *testing.T) {
-	s, _ := openTemp(t)
-	tk := newTask("t-dup")
-	tk.Repos = []task.RepoMount{
-		{Name: "repo", Source: "/a/repo", Mode: task.ReadOnly},
-		{Name: "repo", Source: "/b/repo", Mode: task.ReadOnly},
-	}
+	tk := started(newTask("t-dup"), "1")
+	tk.Refs = []task.Ref{{Repo: "owner/repo", Source: "/a/repo"}, {Repo: "owner/repo", Source: "/b/repo"}}
 	if err := s.Insert(ctx, tk); err == nil {
-		t.Fatal("Insert with duplicate repo names succeeded")
+		t.Fatal("Insert with a duplicate ref succeeded")
 	}
 	if _, err := s.Get(ctx, tk.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Get after failed Insert: err = %v, want ErrNotFound", err)
 	}
+	if err := s.Insert(ctx, started(newTask("t-next"), "1")); err != nil {
+		t.Errorf("Insert reusing the failed task's workspace and agent IDs: %v", err)
+	}
 }
 
-func TestArtifactKeyUniqueAcrossTasks(t *testing.T) {
+func TestArtifactKeyUniqueAcrossWorkspaces(t *testing.T) {
 	s, _ := openTemp(t)
-	for _, id := range []task.ID{"t-a", "t-b"} {
-		if err := s.Insert(ctx, newTask(id)); err != nil {
+	for i, id := range []task.ID{"t-a", "t-b"} {
+		if err := s.Insert(ctx, started(newTask(id), string(rune('a'+i)))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	pr := task.Artifact{Kind: task.PR, Repo: "owner/repo", Number: 123}
-	if err := s.AddArtifact(ctx, "t-a", pr); err != nil {
+	if err := s.AddArtifact(ctx, "w-a", pr); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddArtifact(ctx, "t-b", pr); !errors.Is(err, store.ErrArtifactTaken) {
+	if err := s.AddArtifact(ctx, "w-b", pr); !errors.Is(err, store.ErrArtifactTaken) {
 		t.Errorf("second owner: err = %v, want ErrArtifactTaken", err)
 	}
 	issue := task.Artifact{Kind: task.Issue, Repo: "owner/repo", Number: 124}
-	if err := s.AddArtifact(ctx, "t-b", issue); err != nil {
+	if err := s.AddArtifact(ctx, "w-b", issue); err != nil {
 		t.Errorf("distinct artifact: %v", err)
 	}
 }
@@ -191,22 +173,17 @@ func TestIncompatibleUnversionedDBIsRecreated(t *testing.T) {
 
 func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
 	s, _ := openTemp(t)
-	closed := task.SessionRef{RexSession: "session:closed", RexWindow: "window:1", RexBlock: "block:1"}
-	open := task.SessionRef{RexSession: "session:open", RexWindow: "window:2", RexBlock: "block:2"}
-	parent, child, other, queued := newTask("t-parent"), newTask("t-child"), newTask("t-other"), newTask("t-queued")
-	child.Parent = &parent.ID
-	refs := map[task.ID]task.SessionRef{parent.ID: closed, child.ID: closed, other.ID: open}
-	for i, tk := range []task.Task{parent, child, other, queued} {
+	closed := started(newTask("t-closed"), "closed")
+	other := started(newTask("t-other"), "open")
+	queued := newTask("t-queued")
+	for i, tk := range []task.Task{closed, other, queued} {
 		tk.CreatedAt = tk.CreatedAt.Add(time.Duration(i) * time.Second)
-		if ref, ok := refs[tk.ID]; ok {
-			tk.Phase, tk.Session = task.Active, &ref
-		}
 		if err := s.Insert(ctx, tk); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	later := parent.CreatedAt.Add(time.Hour)
+	later := closed.CreatedAt.Add(time.Hour)
 	for range 2 {
 		if err := s.FinishSession(ctx, closed.RexSession, later); err != nil {
 			t.Fatal(err)
@@ -221,7 +198,7 @@ func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
 	for _, tk := range list {
 		phases[tk.ID] = tk.Phase
 	}
-	want := map[task.ID]task.Phase{parent.ID: task.Done, child.ID: task.Done, other.ID: task.Active, queued.ID: task.Queued}
+	want := map[task.ID]task.Phase{closed.ID: task.Done, other.ID: task.Active, queued.ID: task.Queued}
 	if !reflect.DeepEqual(phases, want) {
 		t.Errorf("phases = %v, want %v", phases, want)
 	}
@@ -229,7 +206,7 @@ func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(active) != 1 || active[0].ID != other.ID {
-		t.Errorf("Active = %+v, want only %s", active, other.ID)
+	if len(active) != 1 || active[0].ID != other.ID || len(active[0].Workspaces) != 1 {
+		t.Errorf("Active = %+v, want only %s with its workspace", active, other.ID)
 	}
 }

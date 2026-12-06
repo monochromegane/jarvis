@@ -12,30 +12,29 @@ import (
 	"github.com/monochromegane/jarvis/internal/daemon/store"
 )
 
-func TestAskRejectsBadRepos(t *testing.T) {
-	root := t.TempDir()
-	repo := filepath.Join(root, "a", "repo")
-	other := filepath.Join(root, "b", "repo")
-	file := filepath.Join(root, "file")
-	for _, d := range []string{repo, other} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+func fakeBin(t *testing.T, scripts map[string]string) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(file, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("PATH", bin)
+}
 
-	for name, repos := range map[string][]string{
-		"relative":       {"repo"},
-		"missing":        {filepath.Join(root, "missing")},
-		"file":           {file},
-		"duplicate name": {repo, other},
+func TestNewTaskRejectsBadRefs(t *testing.T) {
+	fakeBin(t, map[string]string{"ghq": `[ "$4" = owner/cloned ] && echo /src/owner/cloned; exit 0`})
+	for name, refs := range map[string][]string{
+		"not owner/repo": {"repo"},
+		"too deep":       {"host/owner/repo"},
+		"no clone":       {"owner/missing"},
+		"duplicate":      {"owner/cloned", "owner/cloned"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			body, _ := json.Marshal(AskRequest{Request: "read it", Kind: "research", Repos: repos})
+			body, _ := json.Marshal(NewTaskRequest{Request: "read it", Kind: "research", Refs: refs})
 			w := httptest.NewRecorder()
-			(&server{}).handleAsk(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
+			(&server{}).handleNewTask(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
 			if w.Code != http.StatusBadRequest {
 				t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body)
 			}
@@ -60,12 +59,8 @@ func TestPrepareHomeRestrictsExistingHome(t *testing.T) {
 	}
 }
 
-func TestAskLeavesNoTaskWhenRexFails(t *testing.T) {
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "rex"), []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
+func TestNewTaskLeavesNoTaskWhenRexFails(t *testing.T) {
+	fakeBin(t, map[string]string{"rex": "echo boom >&2; exit 1"})
 	home := t.TempDir()
 	st, err := store.OpenOrReset(filepath.Join(home, "jarvis.db"))
 	if err != nil {
@@ -74,9 +69,9 @@ func TestAskLeavesNoTaskWhenRexFails(t *testing.T) {
 	defer st.Close()
 	s := &server{cfg: Config{Home: home}, store: st}
 
-	body, _ := json.Marshal(AskRequest{Request: "look into it", Kind: "research"})
+	body, _ := json.Marshal(NewTaskRequest{Request: "look into it", Kind: "research"})
 	w := httptest.NewRecorder()
-	s.handleAsk(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
+	s.handleNewTask(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusInternalServerError, w.Body)
 	}
