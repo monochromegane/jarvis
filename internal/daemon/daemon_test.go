@@ -443,3 +443,182 @@ func TestNewWorkspaceRemovesWorktreeWhenRexFails(t *testing.T) {
 		t.Errorf("workspaces = %+v, want only the task's own", wss)
 	}
 }
+
+type agentFixture struct {
+	server       *server
+	task         task.Task
+	argv, rexLog string
+}
+
+const blockSplit = `echo '{"anchor_id":"block:main","block_ids":["block:new"],"split_ids":["split:1"],"revision":4}'`
+
+func newAgentFixture(t *testing.T, split string) agentFixture {
+	t.Helper()
+	logs := t.TempDir()
+	f := agentFixture{argv: filepath.Join(logs, "argv"), rexLog: filepath.Join(logs, "rex")}
+	fakeBin(t, map[string]string{"rex": `printf '%s\n' "$@" > ` + f.argv + `
+echo "$*" >> ` + f.rexLog + `
+[ "$1" = split ] && ` + split})
+	f.server = newTaskServer(t, "--permission-mode", "auto")
+	home := f.server.cfg.Home
+	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	dir := filepath.Join(home, "tasks", "t-active")
+	f.task = task.Task{
+		ID: "t-active", Title: "fix it", Kind: task.Dev, Phase: task.Active, Request: "fix it", Dir: dir,
+		Refs: []task.Ref{{Repo: "owner/docs", Source: "/src/owner/docs"}}, RexSession: "session:s",
+		Workspaces: []task.Workspace{
+			{ID: "w-main", Dir: dir, RexWindow: "window:main",
+				Agents: []task.Agent{{ID: "a-main", ClaudeID: "claude-main", RexBlock: "block:main", Profile: "main"}}},
+			{ID: "w-beacon", Dir: filepath.Join(dir, "beacon"), RexWindow: "window:beacon",
+				Worktree: &task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "fix-it"}},
+		},
+		CreatedAt: now, UpdatedAt: now,
+	}
+	done := task.Task{ID: "t-done", Title: "done", Kind: task.Dev, Phase: task.Done, Request: "done",
+		Dir: filepath.Join(home, "tasks", "t-done"), RexSession: "session:gone",
+		Workspaces: []task.Workspace{{ID: "w-done", Dir: filepath.Join(home, "tasks", "t-done"), RexWindow: "window:gone",
+			Agents: []task.Agent{{ID: "a-done", ClaudeID: "claude-done", RexBlock: "block:done", Profile: "main"}}}},
+		CreatedAt: now, UpdatedAt: now}
+	for _, tk := range []task.Task{f.task, done} {
+		if err := f.server.store.Insert(t.Context(), tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func (f agentFixture) post(req NewAgentRequest) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(req)
+	w := httptest.NewRecorder()
+	f.server.handleNewAgent(w, httptest.NewRequest(http.MethodPost, "/agents", bytes.NewReader(body)))
+	return w
+}
+
+func (f agentFixture) started(t *testing.T, req NewAgentRequest) (task.Agent, []string) {
+	t.Helper()
+	w := f.post(req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body)
+	}
+	var got task.Agent
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(f.argv)
+	return got, strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+func (f agentFixture) settingsFile(a task.Agent) string {
+	return filepath.Join(f.task.Dir, ".jarvis", "agents", string(a.ID)+".json")
+}
+
+func (f agentFixture) assertLedger(t *testing.T, want []task.Task) {
+	t.Helper()
+	got, err := f.server.store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ledger = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestNewAgentForksCallerIntoNamedWorkspace(t *testing.T) {
+	f := newAgentFixture(t, blockSplit)
+	got, argv := f.started(t, NewAgentRequest{Workspace: "w-beacon", CallerBlock: "block:main", Fork: true, Profile: "shepherd", Prompt: " shepherd the fix "})
+
+	want := task.Agent{ID: got.ID, ClaudeID: got.ClaudeID, RexBlock: "block:new", Profile: "shepherd", ForkedFrom: "claude-main"}
+	if !strings.HasPrefix(string(got.ID), "a-") || got.ClaudeID == "" || got.ClaudeID == "claude-main" || got != want {
+		t.Errorf("response = %+v, want %+v with a new claude ID", got, want)
+	}
+	beacon := f.task.Workspaces[1]
+	wantArgv := []string{"split", "-s", "session:s", "-w", "window:beacon", "--cwd", beacon.Dir, "--focus=false", "--json", "--",
+		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/docs",
+		"--resume", "claude-main", "--fork-session",
+		"--session-id", string(got.ClaudeID), "--settings", f.settingsFile(got),
+		"--append-system-prompt-file", filepath.Join(f.server.cfg.Home, "profiles", "shepherd", "prompt.md"),
+		"--", "shepherd the fix"}
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("rex argv = %q\nwant %q", argv, wantArgv)
+	}
+	recorded, err := f.server.store.Get(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if as := recorded.Workspaces[1].Agents; len(as) != 1 || as[0] != want {
+		t.Errorf("w-beacon agents = %+v, want [%+v]", as, want)
+	}
+	if as := recorded.Workspaces[0].Agents; len(as) != 1 {
+		t.Errorf("w-main agents = %+v, want only the caller", as)
+	}
+	raw, err := os.ReadFile(f.settingsFile(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `jarvis hook --title 'fix it' blocked question`) {
+		t.Errorf("settings lack the task's jarvis hooks:\n%s", raw)
+	}
+}
+
+func TestNewAgentDefaultsToCallersWorkspace(t *testing.T) {
+	f := newAgentFixture(t, blockSplit)
+	got, argv := f.started(t, NewAgentRequest{CallerBlock: "block:main", Profile: "main", Prompt: "  "})
+
+	wantArgv := []string{"split", "-s", "session:s", "-w", "window:main", "--cwd", f.task.Dir, "--focus=false", "--json", "--",
+		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/docs",
+		"--session-id", string(got.ClaudeID), "--settings", f.settingsFile(got),
+		"--append-system-prompt-file", filepath.Join(f.server.cfg.Home, "profiles", "main", "prompt.md")}
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("rex argv = %q\nwant %q", argv, wantArgv)
+	}
+	recorded, err := f.server.store.Get(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if as := recorded.Workspaces[0].Agents; len(as) != 2 || as[1] != got || got.ForkedFrom != "" {
+		t.Errorf("w-main agents = %+v, want the caller and an unforked %+v", as, got)
+	}
+}
+
+func TestNewAgentRejectsBadInput(t *testing.T) {
+	for name, req := range map[string]NewAgentRequest{
+		"unknown workspace":      {Workspace: "w-missing", CallerBlock: "block:main", Profile: "main"},
+		"workspace of done task": {Workspace: "w-done", CallerBlock: "block:main", Profile: "main"},
+		"fork without caller":    {Workspace: "w-beacon", Fork: true, Profile: "shepherd"},
+		"caller of done task":    {Workspace: "w-beacon", CallerBlock: "block:done", Fork: true, Profile: "shepherd"},
+		"no workspace or caller": {Profile: "main"},
+		"unknown caller":         {CallerBlock: "block:other", Profile: "main"},
+		"bad profile":            {Workspace: "w-beacon", CallerBlock: "block:main", Profile: "missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAgentFixture(t, blockSplit)
+			before, err := f.server.store.List(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := f.post(req); w.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body)
+			}
+			f.assertLedger(t, before)
+			if _, err := os.Stat(f.rexLog); err == nil {
+				t.Errorf("rex was called")
+			}
+		})
+	}
+}
+
+func TestNewAgentLeavesNothingWhenRexFails(t *testing.T) {
+	f := newAgentFixture(t, "echo boom >&2; exit 1")
+	before, err := f.server.store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.post(NewAgentRequest{Workspace: "w-beacon", CallerBlock: "block:main", Fork: true, Profile: "shepherd", Prompt: "shepherd it"})
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusInternalServerError, w.Body)
+	}
+	f.assertLedger(t, before)
+	if files, _ := os.ReadDir(filepath.Join(f.task.Dir, ".jarvis", "agents")); len(files) != 0 {
+		t.Errorf("settings files = %v, want none", files)
+	}
+}

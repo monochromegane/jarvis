@@ -30,6 +30,7 @@ const usage = `usage:
   jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] REQUEST
   jarvis task ls
   jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
+  jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
   jarvis hook [--title T] working|blocked [question|permission]`
 
 func main() {
@@ -54,6 +55,8 @@ func main() {
 		err = runTask(args)
 	case "ws":
 		err = runWs(args)
+	case "agent":
+		err = runAgent(args)
 	default:
 		err = errUsage
 	}
@@ -87,6 +90,13 @@ func runWs(args []string) error {
 		return errUsage
 	}
 	return runWsNew(args[1:])
+}
+
+func runAgent(args []string) error {
+	if len(args) == 0 || args[0] != "start" {
+		return errUsage
+	}
+	return runAgentStart(args[1:])
 }
 
 func home() string {
@@ -247,6 +257,23 @@ func runWsNew(args []string) error {
 		return err
 	}
 	fmt.Println(ws.ID)
+	return nil
+}
+
+func runAgentStart(args []string) error {
+	fs := flag.NewFlagSet("agent start", flag.ExitOnError)
+	ws := fs.String("ws", "", "workspace to start the agent in (default: the calling agent's)")
+	fork := fs.Bool("fork", false, "resume a fork of the calling agent's conversation")
+	prof := fs.String("profile", "main", "agent profile, a directory under $JARVIS_HOME/profiles")
+	fs.Parse(args)
+	a, err := daemon.NewClient(home()).NewAgent(context.Background(), daemon.NewAgentRequest{
+		Workspace: *ws, CallerBlock: rex.BlockID(os.Getenv("REX_BLOCK")), Fork: *fork, Profile: *prof,
+		Prompt: strings.Join(fs.Args(), " "),
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(a.ID)
 	return nil
 }
 

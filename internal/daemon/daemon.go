@@ -40,6 +40,14 @@ type NewTaskRequest struct {
 	Profile string
 }
 
+type NewAgentRequest struct {
+	Workspace   string
+	CallerBlock rex.BlockID
+	Fork        bool
+	Profile     string
+	Prompt      string
+}
+
 type NewWorkspaceRequest struct {
 	Task          string
 	CallerSession rex.SessionID
@@ -95,6 +103,7 @@ func Run(ctx context.Context, cfg Config) error {
 	mux.HandleFunc("POST /tasks", s.handleNewTask)
 	mux.HandleFunc("GET /tasks", s.handleList)
 	mux.HandleFunc("POST /workspaces", s.handleNewWorkspace)
+	mux.HandleFunc("POST /agents", s.handleNewAgent)
 	srv := &http.Server{Handler: mux}
 	go func() {
 		<-ctx.Done()
@@ -252,6 +261,88 @@ func (s *server) newWorktree(ctx context.Context, t task.Task, wt task.Worktree)
 	return ws, nil
 }
 
+func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
+	var req NewAgentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	p, err := profile.Load(ProfilesDir(s.cfg.Home), req.Profile)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ts, err := s.store.Active(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var (
+		t      task.Task
+		ws     task.Workspace
+		found  bool
+		caller *task.Agent
+	)
+	for _, tk := range ts {
+		for _, w := range tk.Workspaces {
+			if req.Workspace != "" && string(w.ID) == req.Workspace {
+				t, ws, found = tk, w, true
+			}
+			for _, a := range w.Agents {
+				if req.CallerBlock != "" && a.RexBlock == req.CallerBlock {
+					caller = &a
+					if req.Workspace == "" {
+						t, ws, found = tk, w, true
+					}
+				}
+			}
+		}
+	}
+	switch {
+	case !found && req.Workspace != "":
+		http.Error(w, fmt.Sprintf("no workspace %s in an active task", req.Workspace), http.StatusBadRequest)
+		return
+	case !found:
+		http.Error(w, "run inside a jarvis agent or pass --ws", http.StatusBadRequest)
+		return
+	case req.Fork && caller == nil:
+		http.Error(w, "--fork forks the calling agent; run inside a jarvis agent", http.StatusBadRequest)
+		return
+	}
+	settings, err := withHooks(p.Settings, jarvisHooks(t.Title))
+	if err != nil {
+		http.Error(w, fmt.Sprintf("profile %s: %v", p.Name, err), http.StatusBadRequest)
+		return
+	}
+	a := task.Agent{ID: task.NewAgentID(), ClaudeID: newUUID(), Profile: p.Name}
+	if req.Fork {
+		a.ForkedFrom = caller.ClaudeID
+	}
+	if a, err = s.newAgent(ctx, t, ws, a, settings, p.PromptFile, req.Prompt); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	json.NewEncoder(w).Encode(a)
+}
+
+func (s *server) newAgent(ctx context.Context, t task.Task, ws task.Workspace, a task.Agent, settings map[string]any, promptFile, prompt string) (task.Agent, error) {
+	settingsFile := agentSettingsFile(t.Dir, a.ID)
+	if err := writeJSON(settingsFile, settings); err != nil {
+		return task.Agent{}, err
+	}
+	cmd := s.claudeCmd(launch{refs: t.Refs, agent: a, settingsFile: settingsFile, promptFile: promptFile, prompt: prompt})
+	block, err := rex.SplitWindow(ctx, t.RexSession, ws.RexWindow, ws.Dir, cmd)
+	if err != nil {
+		return task.Agent{}, errors.Join(err, os.Remove(settingsFile))
+	}
+	a.RexBlock = block
+	if err := s.store.InsertAgent(ctx, ws.ID, a); err != nil {
+		return task.Agent{}, errors.Join(err, rex.CloseBlock(ctx, t.RexSession, block), os.Remove(settingsFile))
+	}
+	return a, nil
+}
+
 func resolveRefs(ctx context.Context, repos []string) ([]task.Ref, error) {
 	var refs []task.Ref
 	seen := map[task.Repo]bool{}
@@ -277,33 +368,25 @@ func (s *server) newTask(ctx context.Context, request, title string, kind task.K
 	now := time.Now()
 	id := task.NewID(now)
 	dir := filepath.Join(s.cfg.Home, "tasks", string(id))
-	agentID := task.NewAgentID()
-	settingsFile := filepath.Join(dir, ".jarvis", "agents", string(agentID)+".json")
+	agent := task.Agent{ID: task.NewAgentID(), ClaudeID: newUUID(), Profile: p.Name}
+	settingsFile := agentSettingsFile(dir, agent.ID)
 	if err := writeJSON(settingsFile, settings); err != nil {
 		os.RemoveAll(dir)
 		return task.Task{}, err
 	}
-	claudeID := newUUID()
-	cmd := append([]string{"claude"}, s.cfg.ClaudeArgs...)
-	for _, r := range refs {
-		cmd = append(cmd, "--add-dir", r.Source)
-	}
-	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settingsFile)
-	if p.PromptFile != "" {
-		cmd = append(cmd, "--append-system-prompt-file", p.PromptFile)
-	}
-	cmd = append(cmd, "--", request)
+	cmd := s.claudeCmd(launch{refs: refs, agent: agent, settingsFile: settingsFile, promptFile: p.PromptFile, prompt: request})
 	created, err := rex.New(ctx, title, dir, cmd)
 	if err != nil {
 		os.RemoveAll(dir)
 		return task.Task{}, err
 	}
+	agent.RexBlock = created.Block
 	t := task.Task{
 		ID: id, Title: title, Kind: kind, Phase: task.Active, Request: request, Dir: dir, Refs: refs,
 		RexSession: created.Session,
 		Workspaces: []task.Workspace{{
 			ID: task.NewWorkspaceID(), Dir: dir, RexWindow: created.Window,
-			Agents: []task.Agent{{ID: agentID, ClaudeID: claudeID, RexBlock: created.Block, Profile: p.Name}},
+			Agents: []task.Agent{agent},
 		}},
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -311,6 +394,36 @@ func (s *server) newTask(ctx context.Context, request, title string, kind task.K
 		return task.Task{}, err
 	}
 	return s.store.Get(ctx, id)
+}
+
+func agentSettingsFile(taskDir string, id task.AgentID) string {
+	return filepath.Join(taskDir, ".jarvis", "agents", string(id)+".json")
+}
+
+type launch struct {
+	refs         []task.Ref
+	agent        task.Agent
+	settingsFile string
+	promptFile   string
+	prompt       string
+}
+
+func (s *server) claudeCmd(l launch) []string {
+	cmd := append([]string{"claude"}, s.cfg.ClaudeArgs...)
+	for _, r := range l.refs {
+		cmd = append(cmd, "--add-dir", r.Source)
+	}
+	if l.agent.ForkedFrom != "" {
+		cmd = append(cmd, "--resume", string(l.agent.ForkedFrom), "--fork-session")
+	}
+	cmd = append(cmd, "--session-id", string(l.agent.ClaudeID), "--settings", l.settingsFile)
+	if l.promptFile != "" {
+		cmd = append(cmd, "--append-system-prompt-file", l.promptFile)
+	}
+	if p := strings.TrimSpace(l.prompt); p != "" {
+		cmd = append(cmd, "--", p)
+	}
+	return cmd
 }
 
 func jarvisHooks(title string) map[string][]any {

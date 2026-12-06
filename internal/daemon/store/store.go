@@ -50,7 +50,8 @@ CREATE TABLE agents (
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
   claude_id    TEXT NOT NULL,
   rex_block    TEXT NOT NULL,
-  profile      TEXT NOT NULL
+  profile      TEXT NOT NULL,
+  forked_from  TEXT
 );
 CREATE TABLE artifacts (
   key          TEXT PRIMARY KEY,
@@ -165,12 +166,29 @@ func insertWorkspace(ctx context.Context, tx *sql.Tx, id task.ID, w task.Workspa
 		return err
 	}
 	for _, a := range w.Agents {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (id, workspace_id, claude_id, rex_block, profile) VALUES (?, ?, ?, ?, ?)`,
-			a.ID, w.ID, a.ClaudeID, a.RexBlock, a.Profile); err != nil {
+		if err := insertAgent(ctx, tx, w.ID, a); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *Store) InsertAgent(ctx context.Context, ws task.WorkspaceID, a task.Agent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertAgent(ctx, tx, ws, a); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertAgent(ctx context.Context, tx *sql.Tx, ws task.WorkspaceID, a task.Agent) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO agents (id, workspace_id, claude_id, rex_block, profile, forked_from) VALUES (?, ?, ?, ?, ?, ?)`,
+		a.ID, ws, a.ClaudeID, a.RexBlock, a.Profile, null(string(a.ForkedFrom)))
+	return err
 }
 
 func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now time.Time) error {
@@ -258,9 +276,12 @@ func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Tas
 		ws task.WorkspaceID
 		task.Agent
 	}
-	agents, err := query(ctx, tx, `SELECT workspace_id, id, claude_id, rex_block, profile FROM agents ORDER BY rowid`, nil,
+	agents, err := query(ctx, tx, `SELECT workspace_id, id, claude_id, rex_block, profile, forked_from FROM agents ORDER BY rowid`, nil,
 		func(row scanner) (a agent, err error) {
-			return a, row.Scan(&a.ws, &a.ID, &a.ClaudeID, &a.RexBlock, &a.Profile)
+			var forkedFrom sql.NullString
+			err = row.Scan(&a.ws, &a.ID, &a.ClaudeID, &a.RexBlock, &a.Profile, &forkedFrom)
+			a.ForkedFrom = task.ClaudeID(forkedFrom.String)
+			return a, err
 		})
 	if err != nil {
 		return nil, err

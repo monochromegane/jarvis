@@ -57,7 +57,7 @@ func TestTaskTreeRoundTrip(t *testing.T) {
 	tk.Refs = []task.Ref{{Repo: "owner/zeta", Source: "/src/zeta"}, {Repo: "owner/alpha", Source: "/src/alpha"}}
 	tk.Workspaces = append(tk.Workspaces, task.Workspace{
 		ID: "w-2", Dir: "/wt/2", RexWindow: "window:2",
-		Agents: []task.Agent{{ID: "a-2", ClaudeID: "claude-2", RexBlock: "block:2", Profile: "main"}, {ID: "a-3", ClaudeID: "claude-3", RexBlock: "block:3", Profile: "shepherd"}},
+		Agents: []task.Agent{{ID: "a-2", ClaudeID: "claude-2", RexBlock: "block:2", Profile: "main"}, {ID: "a-3", ClaudeID: "claude-3", RexBlock: "block:3", Profile: "shepherd", ForkedFrom: "claude-2"}},
 	}, task.Workspace{ID: "w-3", Dir: "/wt/3", RexWindow: "window:3"})
 	for _, x := range []task.Task{queued, tk} {
 		if err := s.Insert(ctx, x); err != nil {
@@ -81,6 +81,15 @@ func TestTaskTreeRoundTrip(t *testing.T) {
 	}
 	if _, err := s.Get(ctx, "t-missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Get missing: err = %v, want ErrNotFound", err)
+	}
+
+	forked := task.Agent{ID: "a-4", ClaudeID: "claude-4", RexBlock: "block:4", Profile: "shepherd", ForkedFrom: "claude-1"}
+	if err := s.InsertAgent(ctx, "w-3", forked); err != nil {
+		t.Fatal(err)
+	}
+	tk.Workspaces[2].Agents = []task.Agent{forked}
+	if got, err := s.Get(ctx, tk.ID); err != nil || !reflect.DeepEqual(got, tk) {
+		t.Errorf("Get after InsertAgent = %+v, %v\nwant %+v", got, err, tk)
 	}
 }
 

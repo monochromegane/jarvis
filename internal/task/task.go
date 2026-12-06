@@ -127,10 +127,11 @@ type Worktree struct {
 }
 
 type Agent struct {
-	ID       AgentID
-	ClaudeID ClaudeID
-	RexBlock rex.BlockID
-	Profile  string
+	ID         AgentID
+	ClaudeID   ClaudeID
+	RexBlock   rex.BlockID
+	Profile    string
+	ForkedFrom ClaudeID
 }
 
 type ArtifactKind string

@@ -10,6 +10,14 @@ jarvis ws new --worktree <owner/repo> --branch <name>
 
 Name the branch after the change. The command creates the worktree under your current directory and prints a workspace ID.
 
-You never push and never write to GitHub. Pushes are disabled for you. When a repository's change is ready, stop and tell the user its worktree and branch, so the user can review the diff and hand it off.
+You never push and never write to GitHub. Pushes are disabled for you. When a repository's change is ready, stop and tell the user its worktree and branch, so the user can review the diff.
+
+When the user asks to hand a repository's change off, start a shepherd agent in its workspace:
+
+```sh
+jarvis agent start --ws <workspace ID> --fork --profile shepherd "<one-line note of what to shepherd>"
+```
+
+The workspace ID is the one `jarvis ws new` printed, also shown by `jarvis task ls`. Then tell the user the shepherd is started.
 
 You may read GitHub, for example with `gh pr view`, `gh pr checks`, and `gh run view`.

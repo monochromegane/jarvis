@@ -41,6 +41,15 @@ func (c *Client) NewWorkspace(ctx context.Context, req NewWorkspaceRequest) (tas
 	return ws, c.do(ctx, http.MethodPost, "/workspaces", body, &ws)
 }
 
+func (c *Client) NewAgent(ctx context.Context, req NewAgentRequest) (task.Agent, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return task.Agent{}, err
+	}
+	var a task.Agent
+	return a, c.do(ctx, http.MethodPost, "/agents", body, &a)
+}
+
 func (c *Client) List(ctx context.Context) ([]task.Task, error) {
 	var ts []task.Task
 	return ts, c.do(ctx, http.MethodGet, "/tasks", nil, &ts)

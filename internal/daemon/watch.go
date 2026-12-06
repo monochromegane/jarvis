@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
@@ -30,7 +31,7 @@ func watch(ctx context.Context, st *store.Store, exit context.CancelFunc) {
 	delay := time.Second
 	for {
 		started := time.Now()
-		w.tabs = tabs{seen: map[rex.BlockID]time.Time{}, labels: map[rex.BlockID]string{}}
+		w.tabs = newTabs()
 		err := rex.Events(ctx, func() { w.reconcile(ctx) }, func(e rex.Event) { w.handle(ctx, e) })
 		if ctx.Err() != nil {
 			return
@@ -128,39 +129,41 @@ func (w *watcher) show(ctx context.Context, t task.Task, ws task.Workspace, a ta
 	if ws.Worktree != nil {
 		name = ws.Worktree.Repo.Name()
 	}
-	label, ok := w.tabs.update(a.RexBlock, name, st)
+	label, ok := w.tabs.update(ws, name, a.RexBlock, st)
 	if !ok {
 		return
 	}
 	if err := rex.RenameWindow(ctx, t.RexSession, ws.RexWindow, label); err != nil {
 		log.Print(err)
-		delete(w.tabs.labels, a.RexBlock)
+		delete(w.tabs.labels, ws.RexWindow)
 	}
 }
 
 type tabs struct {
-	seen   map[rex.BlockID]time.Time
-	labels map[rex.BlockID]string
+	seen    map[rex.BlockID]time.Time
+	blocked map[rex.BlockID]bool
+	labels  map[rex.WindowID]string
 }
 
-func (t tabs) update(b rex.BlockID, name string, st rex.Status) (string, bool) {
+func newTabs() tabs {
+	return tabs{seen: map[rex.BlockID]time.Time{}, blocked: map[rex.BlockID]bool{}, labels: map[rex.WindowID]string{}}
+}
+
+func (t tabs) update(ws task.Workspace, name string, b rex.BlockID, st rex.Status) (string, bool) {
 	if !st.UpdatedAt.IsZero() {
 		if st.UpdatedAt.Before(t.seen[b]) {
 			return "", false
 		}
 		t.seen[b] = st.UpdatedAt
 	}
-	label := tabLabel(name, st)
-	if t.labels[b] == label {
+	t.blocked[b] = st.State == "blocked"
+	label := name
+	if slices.ContainsFunc(ws.Agents, func(a task.Agent) bool { return t.blocked[a.RexBlock] }) {
+		label = "⏸ " + name
+	}
+	if t.labels[ws.RexWindow] == label {
 		return "", false
 	}
-	t.labels[b] = label
+	t.labels[ws.RexWindow] = label
 	return label, true
-}
-
-func tabLabel(name string, st rex.Status) string {
-	if st.State == "blocked" {
-		return "⏸ " + name
-	}
-	return name
 }

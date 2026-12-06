@@ -120,6 +120,30 @@ func Split(ctx context.Context, session SessionID, anchor BlockID, ratio int, cm
 	return err
 }
 
+func SplitWindow(ctx context.Context, session SessionID, window WindowID, cwd string, cmd []string) (BlockID, error) {
+	args := append([]string{"split", "-s", string(session), "-w", string(window), "--cwd", cwd, "--focus=false", "--json", "--"}, cmd...)
+	out, err := run(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	return parseSplit(out)
+}
+
+func parseSplit(out []byte) (BlockID, error) {
+	var v struct {
+		BlockIDs []BlockID `json:"block_ids"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil || len(v.BlockIDs) != 1 || v.BlockIDs[0] == "" {
+		return "", fmt.Errorf("parse rex split output %q: want one block: %v", out, err)
+	}
+	return v.BlockIDs[0], nil
+}
+
+func CloseBlock(ctx context.Context, session SessionID, block BlockID) error {
+	_, err := run(ctx, "block", "close", "-s", string(session), string(block))
+	return err
+}
+
 func run(ctx context.Context, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "rex", args...)
