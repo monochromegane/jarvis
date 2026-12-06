@@ -482,7 +482,7 @@ func (s *server) newTask(ctx context.Context, request, title string, kind task.K
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.store.Insert(ctx, t); err != nil {
-		return task.Task{}, err
+		return task.Task{}, errors.Join(err, rex.Kill(ctx, created.Session), os.RemoveAll(dir))
 	}
 	return s.store.Get(ctx, id)
 }
