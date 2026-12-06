@@ -37,7 +37,12 @@ CREATE TABLE workspaces (
   id         TEXT PRIMARY KEY,
   task_id    TEXT NOT NULL REFERENCES tasks(id),
   dir        TEXT NOT NULL,
-  rex_window TEXT NOT NULL
+  rex_window TEXT NOT NULL,
+  repo       TEXT,
+  source     TEXT,
+  branch     TEXT,
+  CHECK ((repo IS NULL) = (source IS NULL) AND (repo IS NULL) = (branch IS NULL)),
+  UNIQUE (task_id, repo)
 );
 CREATE TABLE agents (
   id           TEXT PRIMARY KEY,
@@ -55,6 +60,7 @@ CREATE TABLE artifacts (
 var (
 	ErrNotFound      = errors.New("task not found")
 	ErrArtifactTaken = errors.New("artifact already belongs to a workspace")
+	ErrWorktreeTaken = errors.New("task already has a worktree of this repository")
 )
 
 var schemaVersion = int32(crc32.ChecksumIEEE([]byte(schema)))
@@ -120,15 +126,49 @@ func (s *Store) Insert(ctx context.Context, t task.Task) error {
 		exec(`INSERT INTO refs (task_id, repo, source) VALUES (?, ?, ?)`, t.ID, r.Repo, r.Source)
 	}
 	for _, w := range t.Workspaces {
-		exec(`INSERT INTO workspaces (id, task_id, dir, rex_window) VALUES (?, ?, ?, ?)`, w.ID, t.ID, w.Dir, w.RexWindow)
-		for _, a := range w.Agents {
-			exec(`INSERT INTO agents (id, workspace_id, claude_id, rex_block) VALUES (?, ?, ?, ?)`, a.ID, w.ID, a.ClaudeID, a.RexBlock)
+		if err == nil {
+			err = insertWorkspace(ctx, tx, t.ID, w)
 		}
 	}
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Store) InsertWorkspace(ctx context.Context, id task.ID, w task.Workspace) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertWorkspace(ctx, tx, id, w); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertWorkspace(ctx context.Context, tx *sql.Tx, id task.ID, w task.Workspace) error {
+	var repo, source, branch sql.NullString
+	if wt := w.Worktree; wt != nil {
+		repo, source, branch = null(string(wt.Repo)), null(wt.Source), null(wt.Branch)
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO workspaces (id, task_id, dir, rex_window, repo, source, branch)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, w.ID, id, w.Dir, w.RexWindow, repo, source, branch)
+	var se sqlite3.Error
+	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintUnique {
+		return ErrWorktreeTaken
+	}
+	if err != nil {
+		return err
+	}
+	for _, a := range w.Agents {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (id, workspace_id, claude_id, rex_block) VALUES (?, ?, ?, ?)`,
+			a.ID, w.ID, a.ClaudeID, a.RexBlock); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now time.Time) error {
@@ -163,6 +203,17 @@ func (s *Store) Active(ctx context.Context) ([]task.Task, error) {
 	return s.list(ctx, `WHERE phase = ?`, task.Active)
 }
 
+func (s *Store) ActiveBySession(ctx context.Context, session rex.SessionID) (task.Task, error) {
+	ts, err := s.list(ctx, `WHERE rex_session = ? AND phase = ?`, session, task.Active)
+	if err != nil {
+		return task.Task{}, err
+	}
+	if len(ts) == 0 {
+		return task.Task{}, ErrNotFound
+	}
+	return ts[0], nil
+}
+
 func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Task, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -187,8 +238,17 @@ func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Tas
 		task task.ID
 		task.Workspace
 	}
-	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window FROM workspaces ORDER BY rowid`, nil,
-		func(row scanner) (w workspace, err error) { return w, row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow) })
+	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window, repo, source, branch FROM workspaces ORDER BY rowid`, nil,
+		func(row scanner) (w workspace, err error) {
+			var repo, source, branch sql.NullString
+			if err := row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow, &repo, &source, &branch); err != nil {
+				return w, err
+			}
+			if repo.Valid {
+				w.Worktree = &task.Worktree{Repo: task.Repo(repo.String), Source: source.String, Branch: branch.String}
+			}
+			return w, nil
+		})
 	if err != nil {
 		return nil, err
 	}

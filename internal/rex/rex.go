@@ -48,6 +48,29 @@ func parseNew(out []byte) (Created, error) {
 	return Created{Session: v.SessionID, Window: w.WindowID, Block: w.BlockIDs[0]}, nil
 }
 
+func NewWindow(ctx context.Context, session SessionID, label, cwd string) (WindowID, error) {
+	out, err := run(ctx, "window", "new", "-s", string(session), label, "--cwd", cwd, "--focus=false", "--json")
+	if err != nil {
+		return "", err
+	}
+	return parseNewWindow(out)
+}
+
+func parseNewWindow(out []byte) (WindowID, error) {
+	var v struct {
+		WindowID WindowID `json:"window_id"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil || v.WindowID == "" {
+		return "", fmt.Errorf("parse rex window new output %q: %v", out, err)
+	}
+	return v.WindowID, nil
+}
+
+func CloseWindow(ctx context.Context, session SessionID, window WindowID) error {
+	_, err := run(ctx, "window", "close", "-s", string(session), string(window))
+	return err
+}
+
 type Session struct {
 	ID    SessionID `json:"session_id"`
 	Label string    `json:"label"`

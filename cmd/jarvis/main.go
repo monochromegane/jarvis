@@ -28,6 +28,7 @@ const usage = `usage:
   jarvis daemon [-- CLAUDE_ARG...]
   jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... REQUEST
   jarvis task ls
+  jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
   jarvis hook [--title T] working|blocked [question|permission]`
 
 func main() {
@@ -50,6 +51,8 @@ func main() {
 		err = runDaemon(args)
 	case "task":
 		err = runTask(args)
+	case "ws":
+		err = runWs(args)
 	default:
 		err = errUsage
 	}
@@ -76,6 +79,13 @@ func runTask(args []string) error {
 		return runTaskLs()
 	}
 	return errUsage
+}
+
+func runWs(args []string) error {
+	if len(args) == 0 || args[0] != "new" {
+		return errUsage
+	}
+	return runWsNew(args[1:])
 }
 
 func home() string {
@@ -208,28 +218,59 @@ func runTaskNew(args []string) error {
 	return nil
 }
 
+func runWsNew(args []string) error {
+	fs := flag.NewFlagSet("ws new", flag.ExitOnError)
+	taskID := fs.String("task", "", "task to add the workspace to (default: the task whose Rex session runs this)")
+	repo := fs.String("worktree", "", "owner/repo to check out in a new git worktree, found with ghq")
+	branch := fs.String("branch", "", "branch to create for the worktree from the default branch of origin")
+	fs.Parse(args)
+	if *repo == "" || *branch == "" || fs.NArg() > 0 {
+		return errUsage
+	}
+	ctx := context.Background()
+	req := daemon.NewWorkspaceRequest{Task: *taskID, Repo: *repo, Branch: *branch}
+	// Rex gives a terminal only REX_BLOCK, and resolves a block ID only within the caller's own session.
+	if b := os.Getenv("REX_BLOCK"); *taskID == "" && b != "" {
+		s, err := rex.BlockSession(ctx, rex.BlockID(b))
+		if err != nil {
+			return err
+		}
+		req.CallerSession = s
+	}
+	ws, err := daemon.NewClient(home()).NewWorkspace(ctx, req)
+	if err != nil {
+		return err
+	}
+	fmt.Println(ws.ID)
+	return nil
+}
+
 func runTaskLs() error {
 	ts, err := daemon.NewClient(home()).List(context.Background())
 	if err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tAGENT")
+	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tWORKTREE\tAGENT")
 	for _, t := range ts {
 		taskCols := fmt.Sprintf("%s\t%s\t%s\t%s", t.ID, t.Title, t.Kind, t.Phase)
-		row := func(ws, agent string) {
-			fmt.Fprintf(w, "%s\t%s\t%s\n", taskCols, ws, agent)
+		row := func(ws, worktree, agent string) {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", taskCols, ws, worktree, agent)
 			taskCols = "\t\t\t"
 		}
 		if len(t.Workspaces) == 0 {
-			row("-", "-")
+			row("-", "-", "-")
 		}
 		for _, ws := range t.Workspaces {
+			worktree := "-"
+			if wt := ws.Worktree; wt != nil {
+				worktree = fmt.Sprintf("%s@%s", wt.Repo, wt.Branch)
+			}
 			if len(ws.Agents) == 0 {
-				row(string(ws.ID), "-")
+				row(string(ws.ID), worktree, "-")
 			}
 			for _, a := range ws.Agents {
-				row(string(ws.ID), string(a.ID))
+				row(string(ws.ID), worktree, string(a.ID))
 			}
 		}
 	}

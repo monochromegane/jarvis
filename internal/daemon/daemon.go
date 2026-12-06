@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
 	"github.com/monochromegane/jarvis/internal/ghq"
+	"github.com/monochromegane/jarvis/internal/git"
 	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -31,6 +33,13 @@ type NewTaskRequest struct {
 	Title   string
 	Kind    string
 	Refs    []string
+}
+
+type NewWorkspaceRequest struct {
+	Task          string
+	CallerSession rex.SessionID
+	Repo          string
+	Branch        string
 }
 
 func PrepareHome(home string) error {
@@ -80,6 +89,7 @@ func Run(ctx context.Context, cfg Config) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tasks", s.handleNewTask)
 	mux.HandleFunc("GET /tasks", s.handleList)
+	mux.HandleFunc("POST /workspaces", s.handleNewWorkspace)
 	srv := &http.Server{Handler: mux}
 	go func() {
 		<-ctx.Done()
@@ -136,6 +146,95 @@ func (s *server) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	json.NewEncoder(w).Encode(ts)
+}
+
+func (s *server) handleNewWorkspace(w http.ResponseWriter, r *http.Request) {
+	var req NewWorkspaceRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	repo, err := task.ParseRepo(req.Repo)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := git.CheckBranchName(ctx, req.Branch); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	t, code, err := s.callerTask(ctx, req)
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
+	if t.Phase != task.Active || t.RexSession == "" {
+		http.Error(w, fmt.Sprintf("task %s is %s; only an active task takes a new workspace", t.ID, t.Phase), http.StatusBadRequest)
+		return
+	}
+	if i := slices.IndexFunc(t.Workspaces, func(ws task.Workspace) bool {
+		return ws.Worktree != nil && ws.Worktree.Repo.Name() == repo.Name()
+	}); i >= 0 {
+		http.Error(w, fmt.Sprintf("task %s already has a worktree of %s at %s", t.ID, t.Workspaces[i].Worktree.Repo, t.Workspaces[i].Dir), http.StatusConflict)
+		return
+	}
+	source, err := ghq.Find(ctx, repo)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ws, err := s.newWorktree(ctx, t, task.Worktree{Repo: repo, Source: source, Branch: req.Branch})
+	if errors.Is(err, store.ErrWorktreeTaken) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	json.NewEncoder(w).Encode(ws)
+}
+
+func (s *server) callerTask(ctx context.Context, req NewWorkspaceRequest) (task.Task, int, error) {
+	if req.Task != "" {
+		t, err := s.store.Get(ctx, task.ID(req.Task))
+		if errors.Is(err, store.ErrNotFound) {
+			return t, http.StatusBadRequest, fmt.Errorf("no task %s", req.Task)
+		}
+		return t, http.StatusInternalServerError, err
+	}
+	if req.CallerSession == "" {
+		return task.Task{}, http.StatusBadRequest, errors.New("run inside a task's Rex session or pass --task")
+	}
+	t, err := s.store.ActiveBySession(ctx, req.CallerSession)
+	if errors.Is(err, store.ErrNotFound) {
+		return t, http.StatusBadRequest, errors.New("this Rex session runs no active task; run inside a task's Rex session or pass --task")
+	}
+	return t, http.StatusInternalServerError, err
+}
+
+func (s *server) newWorktree(ctx context.Context, t task.Task, wt task.Worktree) (task.Workspace, error) {
+	if err := git.Fetch(ctx, wt.Source); err != nil {
+		return task.Workspace{}, err
+	}
+	base, err := git.DefaultBranch(ctx, wt.Source)
+	if err != nil {
+		return task.Workspace{}, err
+	}
+	dir := filepath.Join(t.Dir, wt.Repo.Name())
+	if err := git.AddWorktree(ctx, wt.Source, dir, wt.Branch, base); err != nil {
+		return task.Workspace{}, err
+	}
+	window, err := rex.NewWindow(ctx, t.RexSession, wt.Repo.Name(), dir)
+	if err != nil {
+		return task.Workspace{}, errors.Join(err, git.RemoveWorktree(ctx, wt.Source, dir, wt.Branch))
+	}
+	ws := task.Workspace{ID: task.NewWorkspaceID(), Dir: dir, RexWindow: window, Worktree: &wt}
+	if err := s.store.InsertWorkspace(ctx, t.ID, ws); err != nil {
+		return task.Workspace{}, errors.Join(err, rex.CloseWindow(ctx, t.RexSession, window), git.RemoveWorktree(ctx, wt.Source, dir, wt.Branch))
+	}
+	return ws, nil
 }
 
 func resolveRefs(ctx context.Context, repos []string) ([]task.Ref, error) {

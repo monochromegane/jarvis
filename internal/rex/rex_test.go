@@ -19,6 +19,18 @@ func TestParseSessions(t *testing.T) {
 	}
 }
 
+func TestParseNewWindow(t *testing.T) {
+	got, err := parseNewWindow([]byte(`{"window_id":"window:w","block_ids":["block:b"],"revision":2}`))
+	if err != nil || got != "window:w" {
+		t.Fatalf("got %q, %v; want window:w", got, err)
+	}
+	for _, out := range []string{`not json`, `{"block_ids":["block:b"]}`} {
+		if _, err := parseNewWindow([]byte(out)); err == nil {
+			t.Errorf("parseNewWindow(%s): want error", out)
+		}
+	}
+}
+
 const statusLine = `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_event","payload":{"block_id":"block:b","creator_name":"com.superlogical.terminal","name":"program_status_changed","payload":{"id":"%s","record":{"id":"%s","state":"blocked","kind":"question","app":"jarvis","title":"probe","msg":"hello","updated_at":"2026-12-05T14:59:53.643177+09:00","owner":{"pid":1,"name":"bash"}},"reason":"report"}}}}}`
 
 func TestParseEvent(t *testing.T) {

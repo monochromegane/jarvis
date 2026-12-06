@@ -29,16 +29,25 @@ func (c *Client) NewTask(ctx context.Context, req NewTaskRequest) (task.Task, er
 		return task.Task{}, err
 	}
 	var t task.Task
-	return t, c.do(ctx, http.MethodPost, body, &t)
+	return t, c.do(ctx, http.MethodPost, "/tasks", body, &t)
+}
+
+func (c *Client) NewWorkspace(ctx context.Context, req NewWorkspaceRequest) (task.Workspace, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return task.Workspace{}, err
+	}
+	var ws task.Workspace
+	return ws, c.do(ctx, http.MethodPost, "/workspaces", body, &ws)
 }
 
 func (c *Client) List(ctx context.Context) ([]task.Task, error) {
 	var ts []task.Task
-	return ts, c.do(ctx, http.MethodGet, nil, &ts)
+	return ts, c.do(ctx, http.MethodGet, "/tasks", nil, &ts)
 }
 
-func (c *Client) do(ctx context.Context, method string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, "http://jarvisd/tasks", bytes.NewReader(body))
+func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, "http://jarvisd"+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

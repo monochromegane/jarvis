@@ -210,3 +210,65 @@ func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
 		t.Errorf("Active = %+v, want only %s with its workspace", active, other.ID)
 	}
 }
+
+func TestInsertWorkspaceKeepsOneWorktreePerRepoPerTask(t *testing.T) {
+	s, _ := openTemp(t)
+	a, b := started(newTask("t-a"), "a"), started(newTask("t-b"), "b")
+	b.CreatedAt = a.CreatedAt.Add(time.Second)
+	for _, tk := range []task.Task{a, b} {
+		if err := s.Insert(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beacon := task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "fix-it"}
+	wt := task.Workspace{ID: "w-wt", Dir: filepath.Join(a.Dir, "beacon"), RexWindow: "window:wt", Worktree: &beacon}
+	shell := task.Workspace{ID: "w-shell", Dir: a.Dir, RexWindow: "window:shell",
+		Agents: []task.Agent{{ID: "a-shell", ClaudeID: "claude-shell", RexBlock: "block:shell"}}}
+	for _, w := range []task.Workspace{wt, shell} {
+		if err := s.InsertWorkspace(ctx, a.ID, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Workspaces = append(a.Workspaces, wt, shell)
+
+	again := task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "other"}
+	err := s.InsertWorkspace(ctx, a.ID, task.Workspace{ID: "w-again", Dir: "/elsewhere", RexWindow: "window:again", Worktree: &again,
+		Agents: []task.Agent{{ID: "a-again", ClaudeID: "claude-again", RexBlock: "block:again"}}})
+	if !errors.Is(err, store.ErrWorktreeTaken) {
+		t.Errorf("second worktree of a repo in one task: err = %v, want ErrWorktreeTaken", err)
+	}
+	if err := s.InsertWorkspace(ctx, b.ID, task.Workspace{ID: "w-again", Dir: "/elsewhere", RexWindow: "window:again", Worktree: &again}); err != nil {
+		t.Errorf("same repo in another task: %v", err)
+	}
+	b.Workspaces = append(b.Workspaces, task.Workspace{ID: "w-again", Dir: "/elsewhere", RexWindow: "window:again", Worktree: &again})
+
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(list, []task.Task{a, b}) {
+		t.Errorf("List = %+v\nwant %+v", list, []task.Task{a, b})
+	}
+}
+
+func TestActiveBySession(t *testing.T) {
+	s, _ := openTemp(t)
+	open, closed := started(newTask("t-open"), "open"), started(newTask("t-closed"), "closed")
+	for _, tk := range []task.Task{open, closed} {
+		if err := s.Insert(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.FinishSession(ctx, closed.RexSession, closed.CreatedAt.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ActiveBySession(ctx, open.RexSession)
+	if err != nil || !reflect.DeepEqual(got, open) {
+		t.Errorf("ActiveBySession(open) = %+v, %v; want %+v", got, err, open)
+	}
+	for _, sess := range []rex.SessionID{closed.RexSession, "session:unknown"} {
+		if _, err := s.ActiveBySession(ctx, sess); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("ActiveBySession(%s): err = %v, want ErrNotFound", sess, err)
+		}
+	}
+}

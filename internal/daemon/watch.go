@@ -124,7 +124,11 @@ func (w *watcher) showBlock(ctx context.Context, b rex.BlockID, st rex.Status) {
 }
 
 func (w *watcher) show(ctx context.Context, t task.Task, ws task.Workspace, a task.Agent, st rex.Status) {
-	label, ok := w.tabs.update(a.RexBlock, t.Title, st)
+	name := t.Title
+	if ws.Worktree != nil {
+		name = ws.Worktree.Repo.Name()
+	}
+	label, ok := w.tabs.update(a.RexBlock, name, st)
 	if !ok {
 		return
 	}
@@ -139,14 +143,14 @@ type tabs struct {
 	labels map[rex.BlockID]string
 }
 
-func (t tabs) update(b rex.BlockID, title string, st rex.Status) (string, bool) {
+func (t tabs) update(b rex.BlockID, name string, st rex.Status) (string, bool) {
 	if !st.UpdatedAt.IsZero() {
 		if st.UpdatedAt.Before(t.seen[b]) {
 			return "", false
 		}
 		t.seen[b] = st.UpdatedAt
 	}
-	label := tabLabel(title, st)
+	label := tabLabel(name, st)
 	if t.labels[b] == label {
 		return "", false
 	}
@@ -154,9 +158,9 @@ func (t tabs) update(b rex.BlockID, title string, st rex.Status) (string, bool) 
 	return label, true
 }
 
-func tabLabel(title string, st rex.Status) string {
+func tabLabel(name string, st rex.Status) string {
 	if st.State == "blocked" {
-		return "⏸ " + title
+		return "⏸ " + name
 	}
-	return title
+	return name
 }

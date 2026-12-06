@@ -81,6 +81,11 @@ func ParseRepo(s string) (Repo, error) {
 	return Repo(s), nil
 }
 
+func (r Repo) Name() string {
+	_, name, _ := strings.Cut(string(r), "/")
+	return name
+}
+
 func (r *Repo) UnmarshalText(b []byte) (err error) {
 	*r, err = ParseRepo(string(b))
 	return err
@@ -111,7 +116,14 @@ type Workspace struct {
 	ID        WorkspaceID
 	Dir       string
 	RexWindow rex.WindowID
+	Worktree  *Worktree
 	Agents    []Agent
+}
+
+type Worktree struct {
+	Repo   Repo
+	Source string
+	Branch string
 }
 
 type Agent struct {
