@@ -31,6 +31,7 @@ const usage = `usage:
   jarvis task ls
   jarvis task clean [--force] [--done] [TASK...]
   jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
+  jarvis ws new [--task T] --pr OWNER/REPO#NUMBER
   jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
   jarvis agent send AGENT MESSAGE
   jarvis hook [--title T] working|blocked [question|permission]`
@@ -251,12 +252,13 @@ func runWsNew(args []string) error {
 	taskID := fs.String("task", "", "task to add the workspace to (default: the task whose Rex session runs this)")
 	repo := fs.String("worktree", "", "owner/repo to check out in a new git worktree, found with ghq")
 	branch := fs.String("branch", "", "branch to create for the worktree from the default branch of origin")
+	pr := fs.String("pr", "", "owner/repo#number of a pull request to follow, in the task's directory without a worktree")
 	fs.Parse(args)
-	if *repo == "" || *branch == "" || fs.NArg() > 0 {
+	if *pr == "" && (*repo == "" || *branch == "") || fs.NArg() > 0 {
 		return errUsage
 	}
 	ctx := context.Background()
-	req := daemon.NewWorkspaceRequest{Task: *taskID, Repo: *repo, Branch: *branch}
+	req := daemon.NewWorkspaceRequest{Task: *taskID, Repo: *repo, Branch: *branch, PR: *pr}
 	// Rex gives a terminal only REX_BLOCK, and resolves a block ID only within the caller's own session.
 	if b := os.Getenv("REX_BLOCK"); *taskID == "" && b != "" {
 		s, err := rex.BlockSession(ctx, rex.BlockID(b))
@@ -307,26 +309,30 @@ func runTaskLs() error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tWORKTREE\tAGENT\tPROFILE")
+	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tWORKTREE\tPR\tAGENT\tPROFILE")
 	for _, t := range ts {
 		taskCols := fmt.Sprintf("%s\t%s\t%s\t%s", t.ID, t.Title, t.Kind, t.Phase)
-		row := func(ws, worktree, agent, prof string) {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", taskCols, ws, worktree, agent, prof)
+		row := func(ws, worktree, pr, agent, prof string) {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", taskCols, ws, worktree, pr, agent, prof)
 			taskCols = "\t\t\t"
 		}
 		if len(t.Workspaces) == 0 {
-			row("-", "-", "-", "-")
+			row("-", "-", "-", "-", "-")
 		}
 		for _, ws := range t.Workspaces {
 			worktree := "-"
 			if wt := ws.Worktree; wt != nil {
 				worktree = fmt.Sprintf("%s@%s", wt.Repo, wt.Branch)
 			}
+			pr := "-"
+			if ws.PR != nil {
+				pr = ws.PR.String()
+			}
 			if len(ws.Agents) == 0 {
-				row(string(ws.ID), worktree, "-", "-")
+				row(string(ws.ID), worktree, pr, "-", "-")
 			}
 			for _, a := range ws.Agents {
-				row(string(ws.ID), worktree, string(a.ID), a.Profile)
+				row(string(ws.ID), worktree, pr, string(a.ID), a.Profile)
 			}
 		}
 	}

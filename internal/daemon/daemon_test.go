@@ -382,6 +382,9 @@ func TestNewWorkspaceRejectsBadInput(t *testing.T) {
 		"unknown task":    {Task: "t-missing", Repo: "owner/beacon", Branch: "fix-it"},
 		"finished task":   {Task: "t-done", Repo: "owner/beacon", Branch: "fix-it"},
 		"no clone":        {Task: "t-active", Repo: "owner/missing", Branch: "fix-it"},
+		"bad pr":          {Task: "t-active", PR: "owner/beacon"},
+		"pr and worktree": {Task: "t-active", PR: "owner/beacon#12", Repo: "owner/beacon", Branch: "fix-it"},
+		"pr in done task": {Task: "t-done", PR: "owner/beacon#12"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newWorktreeFixture(t, remoteHeadFromSymbolicRef, windowCreated)
@@ -426,6 +429,39 @@ func TestNewWorkspaceOpensWorktreeInCallersTask(t *testing.T) {
 	}
 	if wss := f.workspaces(t); len(wss) != 2 {
 		t.Errorf("after a rejected second worktree, workspaces = %+v", wss)
+	}
+}
+
+func TestNewWorkspaceOpensPullRequestWindowInTaskDir(t *testing.T) {
+	f := newWorktreeFixture(t, remoteHeadFromSymbolicRef, windowCreated)
+	w := f.post(NewWorkspaceRequest{CallerSession: "session:s", PR: "owner/beacon#12"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body)
+	}
+	var got task.Workspace
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := task.Workspace{ID: got.ID, Dir: f.task.Dir, RexWindow: "window:new", PR: &task.PR{Repo: "owner/beacon", Number: 12}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("response = %+v, want %+v", got, want)
+	}
+	if wss := f.workspaces(t); len(wss) != 2 || !reflect.DeepEqual(wss[1], want) {
+		t.Errorf("recorded workspaces = %+v, want the task's own and %+v", wss, want)
+	}
+	assertCalls(t, f.rexLog, "window new -s session:s beacon#12 --cwd "+f.task.Dir+" --focus=false --json")
+	if b, _ := os.ReadFile(f.gitLog); len(b) > 0 {
+		t.Errorf("git calls for a pull request workspace:\n%s", b)
+	}
+
+	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#12"}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), string(got.ID)) {
+		t.Errorf("same pull request again: status = %d, body %q; want %d naming %s", w.Code, w.Body, http.StatusConflict, got.ID)
+	}
+	if n := strings.Count(readFile(t, f.rexLog), "window new"); n != 1 {
+		t.Errorf("windows opened = %d, want 1", n)
+	}
+	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#13"}); w.Code != http.StatusOK {
+		t.Errorf("another pull request of the same repository: status = %d (%s)", w.Code, w.Body)
 	}
 }
 
@@ -753,4 +789,13 @@ func TestSendRejectsBadInput(t *testing.T) {
 			}
 		})
 	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

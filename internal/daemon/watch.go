@@ -119,11 +119,7 @@ func (w *watcher) showBlock(ctx context.Context, b rex.BlockID, st rex.Status) {
 }
 
 func (w *watcher) show(ctx context.Context, t task.Task, ws task.Workspace, a task.Agent, st rex.Status) {
-	name := t.Title
-	if ws.Worktree != nil {
-		name = ws.Worktree.Repo.Name()
-	}
-	label, ok := w.tabs.update(ws, name, a.RexBlock, st)
+	label, ok := w.tabs.update(ws, windowName(t, ws), a.RexBlock, st)
 	if !ok {
 		return
 	}

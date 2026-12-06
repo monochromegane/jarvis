@@ -57,6 +57,7 @@ type NewWorkspaceRequest struct {
 	CallerSession rex.SessionID
 	Repo          string
 	Branch        string
+	PR            string
 }
 
 func PrepareHome(home string) error {
@@ -187,12 +188,21 @@ func (s *server) handleNewWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	repo, err := task.ParseRepo(req.Repo)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	var (
+		repo task.Repo
+		pr   task.PR
+		err  error
+	)
+	if req.PR != "" {
+		if req.Repo != "" || req.Branch != "" {
+			err = errors.New("a workspace takes either a worktree and branch or a pull request, not both")
+		} else {
+			pr, err = task.ParsePR(req.PR)
+		}
+	} else if repo, err = task.ParseRepo(req.Repo); err == nil {
+		err = git.CheckBranchName(ctx, req.Branch)
 	}
-	if err := git.CheckBranchName(ctx, req.Branch); err != nil {
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -207,19 +217,24 @@ func (s *server) handleNewWorkspace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("task %s is %s; only an active task takes a new workspace", t.ID, t.Phase), http.StatusBadRequest)
 		return
 	}
-	if i := slices.IndexFunc(t.Workspaces, func(ws task.Workspace) bool {
-		return ws.Worktree != nil && ws.Worktree.Repo.Name() == repo.Name()
-	}); i >= 0 {
-		http.Error(w, fmt.Sprintf("task %s already has a worktree of %s at %s", t.ID, t.Workspaces[i].Worktree.Repo, t.Workspaces[i].Dir), http.StatusConflict)
-		return
+	var ws task.Workspace
+	if req.PR != "" {
+		ws, err = s.newPRWorkspace(ctx, t, pr)
+	} else {
+		if i := slices.IndexFunc(t.Workspaces, func(ws task.Workspace) bool {
+			return ws.Worktree != nil && ws.Worktree.Repo.Name() == repo.Name()
+		}); i >= 0 {
+			http.Error(w, fmt.Sprintf("task %s already has a worktree of %s at %s", t.ID, t.Workspaces[i].Worktree.Repo, t.Workspaces[i].Dir), http.StatusConflict)
+			return
+		}
+		var source string
+		if source, err = ghq.Find(ctx, repo); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		ws, err = s.newWorktree(ctx, t, task.Worktree{Repo: repo, Source: source, Branch: req.Branch})
 	}
-	source, err := ghq.Find(ctx, repo)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	ws, err := s.newWorktree(ctx, t, task.Worktree{Repo: repo, Source: source, Branch: req.Branch})
-	if errors.Is(err, store.ErrWorktreeTaken) {
+	if errors.Is(err, store.ErrWorktreeTaken) || errors.Is(err, store.ErrPRTaken) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -260,15 +275,46 @@ func (s *server) newWorktree(ctx context.Context, t task.Task, wt task.Worktree)
 	if err := git.AddWorktree(ctx, wt.Source, dir, wt.Branch, base); err != nil {
 		return task.Workspace{}, err
 	}
-	window, err := rex.NewWindow(ctx, t.RexSession, wt.Repo.Name(), dir)
-	if err != nil {
+	ws := task.Workspace{ID: task.NewWorkspaceID(), Dir: dir, Worktree: &wt}
+	if ws.RexWindow, err = rex.NewWindow(ctx, t.RexSession, windowName(t, ws), dir); err != nil {
 		return task.Workspace{}, errors.Join(err, git.RemoveWorktree(ctx, wt.Source, dir, wt.Branch))
 	}
-	ws := task.Workspace{ID: task.NewWorkspaceID(), Dir: dir, RexWindow: window, Worktree: &wt}
 	if err := s.store.InsertWorkspace(ctx, t.ID, ws); err != nil {
-		return task.Workspace{}, errors.Join(err, rex.CloseWindow(ctx, t.RexSession, window), git.RemoveWorktree(ctx, wt.Source, dir, wt.Branch))
+		return task.Workspace{}, errors.Join(err, rex.CloseWindow(ctx, t.RexSession, ws.RexWindow), git.RemoveWorktree(ctx, wt.Source, dir, wt.Branch))
 	}
 	return ws, nil
+}
+
+func (s *server) newPRWorkspace(ctx context.Context, t task.Task, pr task.PR) (task.Workspace, error) {
+	ts, err := s.store.List(ctx)
+	if err != nil {
+		return task.Workspace{}, err
+	}
+	for _, other := range ts {
+		for _, ws := range other.Workspaces {
+			if ws.PR != nil && *ws.PR == pr {
+				return task.Workspace{}, fmt.Errorf("%w: %s is in workspace %s of task %s", store.ErrPRTaken, pr, ws.ID, other.ID)
+			}
+		}
+	}
+	ws := task.Workspace{ID: task.NewWorkspaceID(), Dir: t.Dir, PR: &pr}
+	if ws.RexWindow, err = rex.NewWindow(ctx, t.RexSession, windowName(t, ws), t.Dir); err != nil {
+		return task.Workspace{}, err
+	}
+	if err := s.store.InsertWorkspace(ctx, t.ID, ws); err != nil {
+		return task.Workspace{}, errors.Join(err, rex.CloseWindow(ctx, t.RexSession, ws.RexWindow))
+	}
+	return ws, nil
+}
+
+func windowName(t task.Task, ws task.Workspace) string {
+	switch {
+	case ws.PR != nil:
+		return fmt.Sprintf("%s#%d", ws.PR.Repo.Name(), ws.PR.Number)
+	case ws.Worktree != nil:
+		return ws.Worktree.Repo.Name()
+	}
+	return t.Title
 }
 
 func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
