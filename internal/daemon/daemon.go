@@ -290,26 +290,10 @@ func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	var (
-		t      task.Task
-		ws     task.Workspace
-		found  bool
-		caller *task.Agent
-	)
-	for _, tk := range ts {
-		for _, w := range tk.Workspaces {
-			if req.Workspace != "" && string(w.ID) == req.Workspace {
-				t, ws, found = tk, w, true
-			}
-			for _, a := range w.Agents {
-				if req.CallerBlock != "" && a.RexBlock == req.CallerBlock {
-					caller = &a
-					if req.Workspace == "" {
-						t, ws, found = tk, w, true
-					}
-				}
-			}
-		}
+	caller, called := findAgent(ts, func(a task.Agent) bool { return req.CallerBlock != "" && a.RexBlock == req.CallerBlock })
+	t, ws, found := caller.task, caller.ws, called
+	if req.Workspace != "" {
+		t, ws, found = findWorkspace(ts, task.WorkspaceID(req.Workspace))
 	}
 	switch {
 	case !found && req.Workspace != "":
@@ -318,7 +302,7 @@ func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
 	case !found:
 		http.Error(w, "run inside a jarvis agent or pass --ws", http.StatusBadRequest)
 		return
-	case req.Fork && caller == nil:
+	case req.Fork && !called:
 		http.Error(w, "--fork forks the calling agent; run inside a jarvis agent", http.StatusBadRequest)
 		return
 	}
@@ -329,7 +313,7 @@ func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	a := task.Agent{ID: task.NewAgentID(), ClaudeID: newUUID(), Profile: p.Name}
 	if req.Fork {
-		a.ForkedFrom = caller.ClaudeID
+		a.ForkedFrom = caller.agent.ClaudeID
 	}
 	if a, err = s.newAgent(ctx, t, ws, a, settings, p.PromptFile, req.Prompt); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -371,20 +355,8 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	var (
-		t     task.Task
-		a     task.Agent
-		found bool
-	)
-	for _, tk := range ts {
-		for _, ws := range tk.Workspaces {
-			for _, ag := range ws.Agents {
-				if string(ag.ID) == req.Agent {
-					t, a, found = tk, ag, true
-				}
-			}
-		}
-	}
+	p, found := findAgent(ts, func(a task.Agent) bool { return string(a.ID) == req.Agent })
+	t, a := p.task, p.agent
 	if !found {
 		http.Error(w, fmt.Sprintf("no agent %s in an active task", req.Agent), http.StatusBadRequest)
 		return
@@ -411,6 +383,36 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	json.NewEncoder(w).Encode(a)
+}
+
+type placed struct {
+	task  task.Task
+	ws    task.Workspace
+	agent task.Agent
+}
+
+func findAgent(ts []task.Task, match func(task.Agent) bool) (placed, bool) {
+	for _, t := range ts {
+		for _, ws := range t.Workspaces {
+			for _, a := range ws.Agents {
+				if match(a) {
+					return placed{t, ws, a}, true
+				}
+			}
+		}
+	}
+	return placed{}, false
+}
+
+func findWorkspace(ts []task.Task, id task.WorkspaceID) (task.Task, task.Workspace, bool) {
+	for _, t := range ts {
+		for _, ws := range t.Workspaces {
+			if ws.ID == id {
+				return t, ws, true
+			}
+		}
+	}
+	return task.Task{}, task.Workspace{}, false
 }
 
 var errClaudeNotStarted = errors.New("claude has not published its status")

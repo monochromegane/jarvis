@@ -113,14 +113,8 @@ func (w *watcher) showBlock(ctx context.Context, b rex.BlockID, st rex.Status) {
 		log.Print(err)
 		return
 	}
-	for _, t := range ts {
-		for _, ws := range t.Workspaces {
-			for _, a := range ws.Agents {
-				if a.RexBlock == b {
-					w.show(ctx, t, ws, a, st)
-				}
-			}
-		}
+	if p, ok := findAgent(ts, func(a task.Agent) bool { return a.RexBlock == b }); ok {
+		w.show(ctx, p.task, p.ws, p.agent, st)
 	}
 }
 
