@@ -1,0 +1,129 @@
+{
+  "data": {
+    "viewer": {
+      "login": "me"
+    },
+    "rateLimit": {
+      "limit": 5000,
+      "remaining": 4987,
+      "resetAt": "2026-12-06T08:12:41Z"
+    },
+    "p0": {
+      "pullRequest": {
+        "state": "OPEN",
+        "author": {
+          "login": "bob"
+        },
+        "headRefOid": "9f1c2e7a5b3d4c6e8f0a1b2c3d4e5f60718293a4",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "state": "PENDING"
+                }
+              }
+            }
+          ]
+        },
+        "reviewRequests": {
+          "nodes": [
+            {
+              "requestedReviewer": {}
+            },
+            {
+              "requestedReviewer": {
+                "login": "me"
+              }
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "id": "PRR_kwDOAbc123",
+              "state": "CHANGES_REQUESTED",
+              "body": "Please split this.",
+              "author": {
+                "login": "me"
+              },
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAbc124",
+                    "author": {
+                      "login": "me"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRR_kwDOAbc125",
+              "state": "COMMENTED",
+              "body": "",
+              "author": {
+                "login": "bob"
+              },
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOAbc126",
+                    "author": {
+                      "login": "bob"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_kwDOAbc127",
+              "author": null
+            }
+          ]
+        }
+      }
+    },
+    "b0": {
+      "pullRequests": {
+        "nodes": [
+          {
+            "number": 34,
+            "state": "MERGED",
+            "author": {
+              "login": "me"
+            },
+            "headRefOid": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
+            "reviewRequests": {
+              "nodes": []
+            },
+            "reviews": {
+              "nodes": []
+            },
+            "comments": {
+              "nodes": []
+            }
+          }
+        ]
+      }
+    },
+    "b1": {
+      "pullRequests": {
+        "nodes": []
+      }
+    }
+  }
+}
