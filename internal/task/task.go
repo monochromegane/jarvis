@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +118,7 @@ type Workspace struct {
 	Dir       string
 	RexWindow rex.WindowID
 	Worktree  *Worktree
+	PR        *PR
 	Agents    []Agent
 }
 
@@ -134,17 +136,25 @@ type Agent struct {
 	ForkedFrom ClaudeID
 }
 
-type ArtifactKind string
-
-const (
-	PR    ArtifactKind = "pr"
-	Issue ArtifactKind = "issue"
-)
-
-type Artifact struct {
-	Kind   ArtifactKind
+type PR struct {
 	Repo   Repo
 	Number int
 }
 
-func (a Artifact) Key() string { return fmt.Sprintf("github:%s#%d", a.Repo, a.Number) }
+func ParsePR(s string) (PR, error) {
+	repo, num, ok := strings.Cut(s, "#")
+	if !ok {
+		return PR{}, fmt.Errorf("invalid pull request %q: want owner/repo#number", s)
+	}
+	r, err := ParseRepo(repo)
+	if err != nil {
+		return PR{}, err
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n <= 0 {
+		return PR{}, fmt.Errorf("invalid pull request %q: want owner/repo#number", s)
+	}
+	return PR{Repo: r, Number: n}, nil
+}
+
+func (p PR) String() string { return fmt.Sprintf("%s#%d", p.Repo, p.Number) }

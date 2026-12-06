@@ -108,23 +108,31 @@ func TestInsertWithDuplicateRefStoresNothing(t *testing.T) {
 	}
 }
 
-func TestArtifactKeyUniqueAcrossWorkspaces(t *testing.T) {
+func TestPullRequestBelongsToOneWorkspace(t *testing.T) {
 	s, _ := openTemp(t)
-	for i, id := range []task.ID{"t-a", "t-b"} {
-		if err := s.Insert(ctx, started(newTask(id), string(rune('a'+i)))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pr := task.Artifact{Kind: task.PR, Repo: "owner/repo", Number: 123}
-	if err := s.AddArtifact(ctx, "w-a", pr); err != nil {
+	reviews := started(newTask("t-reviews"), "1")
+	if err := s.Insert(ctx, reviews); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddArtifact(ctx, "w-b", pr); !errors.Is(err, store.ErrArtifactTaken) {
-		t.Errorf("second owner: err = %v, want ErrArtifactTaken", err)
+	pr := task.PR{Repo: "owner/beacon", Number: 12}
+	first := task.Workspace{ID: "w-pr", Dir: reviews.Dir, RexWindow: "window:pr", PR: &pr}
+	if err := s.InsertWorkspace(ctx, reviews.ID, first); err != nil {
+		t.Fatal(err)
 	}
-	issue := task.Artifact{Kind: task.Issue, Repo: "owner/repo", Number: 124}
-	if err := s.AddArtifact(ctx, "w-b", issue); err != nil {
-		t.Errorf("distinct artifact: %v", err)
+	other := task.PR{Repo: "owner/beacon", Number: 13}
+	if err := s.InsertWorkspace(ctx, reviews.ID, task.Workspace{ID: "w-other", Dir: reviews.Dir, RexWindow: "window:other", PR: &other}); err != nil {
+		t.Errorf("second pull request of the same repository: %v", err)
+	}
+	err := s.InsertWorkspace(ctx, reviews.ID, task.Workspace{ID: "w-again", Dir: reviews.Dir, RexWindow: "window:again", PR: &pr})
+	if !errors.Is(err, store.ErrPRTaken) {
+		t.Errorf("same pull request twice: err = %v, want ErrPRTaken", err)
+	}
+	got, err := s.Get(ctx, reviews.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(got.Workspaces); n != 3 || got.Workspaces[1].PR == nil || *got.Workspaces[1].PR != pr {
+		t.Errorf("workspaces after inserts = %+v, want the first PR workspace second of 3", got.Workspaces)
 	}
 }
 

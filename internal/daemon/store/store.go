@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mattn/go-sqlite3"
@@ -42,8 +43,12 @@ CREATE TABLE workspaces (
   repo       TEXT,
   source     TEXT,
   branch     TEXT,
+  pr_repo    TEXT,
+  pr_number  INTEGER,
   CHECK ((repo IS NULL) = (source IS NULL) AND (repo IS NULL) = (branch IS NULL)),
-  UNIQUE (task_id, repo)
+  CHECK ((pr_repo IS NULL) = (pr_number IS NULL)),
+  UNIQUE (task_id, repo),
+  UNIQUE (pr_repo, pr_number)
 );
 CREATE TABLE agents (
   id           TEXT PRIMARY KEY,
@@ -53,17 +58,12 @@ CREATE TABLE agents (
   profile      TEXT NOT NULL,
   forked_from  TEXT
 );
-CREATE TABLE artifacts (
-  key          TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-  kind         TEXT NOT NULL CHECK (kind IN ('pr','issue'))
-);
 `
 
 var (
 	ErrNotFound      = errors.New("task not found")
-	ErrArtifactTaken = errors.New("artifact already belongs to a workspace")
 	ErrWorktreeTaken = errors.New("task already has a worktree of this repository")
+	ErrPRTaken       = errors.New("pull request already belongs to a workspace")
 )
 
 var schemaVersion = int32(crc32.ChecksumIEEE([]byte(schema)))
@@ -152,14 +152,21 @@ func (s *Store) InsertWorkspace(ctx context.Context, id task.ID, w task.Workspac
 }
 
 func insertWorkspace(ctx context.Context, tx *sql.Tx, id task.ID, w task.Workspace) error {
-	var repo, source, branch sql.NullString
+	var repo, source, branch, prRepo sql.NullString
+	var prNumber sql.NullInt64
 	if wt := w.Worktree; wt != nil {
 		repo, source, branch = null(string(wt.Repo)), null(wt.Source), null(wt.Branch)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO workspaces (id, task_id, dir, rex_window, repo, source, branch)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, w.ID, id, w.Dir, w.RexWindow, repo, source, branch)
+	if pr := w.PR; pr != nil {
+		prRepo, prNumber = null(string(pr.Repo)), sql.NullInt64{Int64: int64(pr.Number), Valid: true}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO workspaces (id, task_id, dir, rex_window, repo, source, branch, pr_repo, pr_number)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, id, w.Dir, w.RexWindow, repo, source, branch, prRepo, prNumber)
 	var se sqlite3.Error
 	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintUnique {
+		if strings.Contains(se.Error(), "pr_repo") {
+			return ErrPRTaken
+		}
 		return ErrWorktreeTaken
 	}
 	if err != nil {
@@ -200,15 +207,6 @@ func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now ti
 func (s *Store) MovePhase(ctx context.Context, id task.ID, from, to task.Phase, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET phase = ?, updated_at = ? WHERE id = ? AND phase = ?`,
 		to, sortableTime(now), id, from)
-	return err
-}
-
-func (s *Store) AddArtifact(ctx context.Context, ws task.WorkspaceID, a task.Artifact) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts (key, workspace_id, kind) VALUES (?, ?, ?)`, a.Key(), ws, a.Kind)
-	var se sqlite3.Error
-	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintPrimaryKey {
-		return ErrArtifactTaken
-	}
 	return err
 }
 
@@ -264,14 +262,18 @@ func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Tas
 		task task.ID
 		task.Workspace
 	}
-	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window, repo, source, branch FROM workspaces ORDER BY rowid`, nil,
+	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window, repo, source, branch, pr_repo, pr_number FROM workspaces ORDER BY rowid`, nil,
 		func(row scanner) (w workspace, err error) {
-			var repo, source, branch sql.NullString
-			if err := row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow, &repo, &source, &branch); err != nil {
+			var repo, source, branch, prRepo sql.NullString
+			var prNumber sql.NullInt64
+			if err := row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow, &repo, &source, &branch, &prRepo, &prNumber); err != nil {
 				return w, err
 			}
 			if repo.Valid {
 				w.Worktree = &task.Worktree{Repo: task.Repo(repo.String), Source: source.String, Branch: branch.String}
+			}
+			if prRepo.Valid {
+				w.PR = &task.PR{Repo: task.Repo(prRepo.String), Number: int(prNumber.Int64)}
 			}
 			return w, nil
 		})
