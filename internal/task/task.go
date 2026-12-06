@@ -119,6 +119,7 @@ type Workspace struct {
 	RexWindow rex.WindowID
 	Worktree  *Worktree
 	PR        *PR
+	Done      bool
 	Agents    []Agent
 }
 

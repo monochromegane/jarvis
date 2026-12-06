@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 
+	"github.com/monochromegane/jarvis/internal/github"
 	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -45,11 +47,13 @@ CREATE TABLE workspaces (
   branch     TEXT,
   pr_repo    TEXT,
   pr_number  INTEGER,
+  done       INTEGER NOT NULL DEFAULT 0,
+  seen       TEXT,
   CHECK ((repo IS NULL) = (source IS NULL) AND (repo IS NULL) = (branch IS NULL)),
   CHECK ((pr_repo IS NULL) = (pr_number IS NULL)),
-  UNIQUE (task_id, repo),
-  UNIQUE (pr_repo, pr_number)
+  UNIQUE (task_id, repo)
 );
+CREATE UNIQUE INDEX workspaces_active_pr ON workspaces(pr_repo, pr_number) WHERE done = 0;
 CREATE TABLE agents (
   id           TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
@@ -160,16 +164,9 @@ func insertWorkspace(ctx context.Context, tx *sql.Tx, id task.ID, w task.Workspa
 	if pr := w.PR; pr != nil {
 		prRepo, prNumber = null(string(pr.Repo)), sql.NullInt64{Int64: int64(pr.Number), Valid: true}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO workspaces (id, task_id, dir, rex_window, repo, source, branch, pr_repo, pr_number)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, id, w.Dir, w.RexWindow, repo, source, branch, prRepo, prNumber)
-	var se sqlite3.Error
-	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintUnique {
-		if strings.Contains(se.Error(), "pr_repo") {
-			return ErrPRTaken
-		}
-		return ErrWorktreeTaken
-	}
-	if err != nil {
+	_, err := tx.ExecContext(ctx, `INSERT INTO workspaces (id, task_id, dir, rex_window, repo, source, branch, pr_repo, pr_number, done)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, w.ID, id, w.Dir, w.RexWindow, repo, source, branch, prRepo, prNumber, w.Done)
+	if err := uniqueErr(err); err != nil {
 		return err
 	}
 	for _, a := range w.Agents {
@@ -178,6 +175,59 @@ func insertWorkspace(ctx context.Context, tx *sql.Tx, id task.ID, w task.Workspa
 		}
 	}
 	return nil
+}
+
+func uniqueErr(err error) error {
+	var se sqlite3.Error
+	if errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintUnique {
+		if strings.Contains(se.Error(), "pr_repo") {
+			return ErrPRTaken
+		}
+		return ErrWorktreeTaken
+	}
+	return err
+}
+
+func (s *Store) RecordPR(ctx context.Context, ws task.WorkspaceID, pr task.PR) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE workspaces SET pr_repo = ?, pr_number = ?, seen = '{}' WHERE id = ? AND pr_repo IS NULL`,
+		pr.Repo, pr.Number, ws)
+	return uniqueErr(err)
+}
+
+func (s *Store) Seen(ctx context.Context) (map[task.WorkspaceID]github.Snapshot, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	type row struct {
+		ws   task.WorkspaceID
+		seen github.Snapshot
+	}
+	rows, err := query(ctx, tx, `SELECT id, seen FROM workspaces WHERE seen IS NOT NULL`, nil, func(sc scanner) (r row, err error) {
+		var raw string
+		if err := sc.Scan(&r.ws, &raw); err != nil {
+			return r, err
+		}
+		return r, json.Unmarshal([]byte(raw), &r.seen)
+	})
+	if err != nil {
+		return nil, err
+	}
+	seen := map[task.WorkspaceID]github.Snapshot{}
+	for _, r := range rows {
+		seen[r.ws] = r.seen
+	}
+	return seen, nil
+}
+
+func (s *Store) SetSeen(ctx context.Context, ws task.WorkspaceID, seen github.Snapshot, done bool) error {
+	raw, err := json.Marshal(seen)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE workspaces SET seen = ?, done = ? WHERE id = ?`, string(raw), done, ws)
+	return err
 }
 
 func (s *Store) InsertAgent(ctx context.Context, ws task.WorkspaceID, a task.Agent) error {
@@ -262,11 +312,11 @@ func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Tas
 		task task.ID
 		task.Workspace
 	}
-	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window, repo, source, branch, pr_repo, pr_number FROM workspaces ORDER BY rowid`, nil,
+	wss, err := query(ctx, tx, `SELECT task_id, id, dir, rex_window, repo, source, branch, pr_repo, pr_number, done FROM workspaces ORDER BY rowid`, nil,
 		func(row scanner) (w workspace, err error) {
 			var repo, source, branch, prRepo sql.NullString
 			var prNumber sql.NullInt64
-			if err := row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow, &repo, &source, &branch, &prRepo, &prNumber); err != nil {
+			if err := row.Scan(&w.task, &w.ID, &w.Dir, &w.RexWindow, &repo, &source, &branch, &prRepo, &prNumber, &w.Done); err != nil {
 				return w, err
 			}
 			if repo.Valid {

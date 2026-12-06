@@ -292,7 +292,7 @@ func (s *server) newPRWorkspace(ctx context.Context, t task.Task, pr task.PR) (t
 	}
 	for _, other := range ts {
 		for _, ws := range other.Workspaces {
-			if ws.PR != nil && *ws.PR == pr {
+			if ws.PR != nil && *ws.PR == pr && !ws.Done {
 				return task.Workspace{}, fmt.Errorf("%w: %s is in workspace %s of task %s", store.ErrPRTaken, pr, ws.ID, other.ID)
 			}
 		}

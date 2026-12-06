@@ -329,6 +329,9 @@ func runTaskLs() error {
 			if ws.PR != nil {
 				pr = ws.PR.String()
 			}
+			if ws.Done {
+				pr += " (done)"
+			}
 			if len(ws.Agents) == 0 {
 				row(string(ws.ID), worktree, pr, "-", "-")
 			}

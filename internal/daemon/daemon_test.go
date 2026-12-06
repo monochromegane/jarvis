@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
+	"github.com/monochromegane/jarvis/internal/github"
 	"github.com/monochromegane/jarvis/internal/profile"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -462,6 +463,12 @@ func TestNewWorkspaceOpensPullRequestWindowInTaskDir(t *testing.T) {
 	}
 	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#13"}); w.Code != http.StatusOK {
 		t.Errorf("another pull request of the same repository: status = %d (%s)", w.Code, w.Body)
+	}
+	if err := f.server.store.SetSeen(t.Context(), got.ID, github.Snapshot{State: github.Closed}, true); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#12"}); w.Code != http.StatusOK {
+		t.Errorf("same pull request after its workspace is done: status = %d (%s)", w.Code, w.Body)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
+	"github.com/monochromegane/jarvis/internal/github"
 	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -133,6 +134,63 @@ func TestPullRequestBelongsToOneWorkspace(t *testing.T) {
 	}
 	if n := len(got.Workspaces); n != 3 || got.Workspaces[1].PR == nil || *got.Workspaces[1].PR != pr {
 		t.Errorf("workspaces after inserts = %+v, want the first PR workspace second of 3", got.Workspaces)
+	}
+
+	if err := s.SetSeen(ctx, first.ID, github.Snapshot{State: github.Merged}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertWorkspace(ctx, reviews.ID, task.Workspace{ID: "w-again", Dir: reviews.Dir, RexWindow: "window:again", PR: &pr}); err != nil {
+		t.Errorf("same pull request after its workspace is done: %v", err)
+	}
+	got, err = s.Get(ctx, reviews.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws := got.Workspaces; len(ws) != 4 || !ws[1].Done || ws[3].Done {
+		t.Errorf("workspaces = %+v, want the first PR workspace done and the new one not", ws)
+	}
+}
+
+func TestSeenTracksEachWorkspacesLastSnapshot(t *testing.T) {
+	s, _ := openTemp(t)
+	tk := started(newTask("t-dev"), "1")
+	beacon := task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "fix-it"}
+	pr := task.PR{Repo: "owner/beacon", Number: 12}
+	tk.Workspaces = append(tk.Workspaces,
+		task.Workspace{ID: "w-wt", Dir: "/wt", RexWindow: "window:wt", Worktree: &beacon},
+		task.Workspace{ID: "w-pr", Dir: tk.Dir, RexWindow: "window:pr", PR: &pr})
+	if err := s.Insert(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := s.Seen(ctx); err != nil || len(seen) != 0 {
+		t.Errorf("Seen before any snapshot = %v, %v; want none", seen, err)
+	}
+
+	if err := s.RecordPR(ctx, "w-wt", pr); !errors.Is(err, store.ErrPRTaken) {
+		t.Errorf("RecordPR of a pull request another workspace follows: err = %v, want ErrPRTaken", err)
+	}
+	own := task.PR{Repo: "owner/beacon", Number: 13}
+	if err := s.RecordPR(ctx, "w-wt", own); err != nil {
+		t.Fatal(err)
+	}
+	snap := github.Snapshot{State: github.Open, Author: "bob", Head: "abc", ReviewRequested: true,
+		Items: []github.Item{{ID: "r1", Kind: github.Review, Author: "alice", State: "APPROVED"}}}
+	if err := s.SetSeen(ctx, "w-pr", snap, false); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := s.Seen(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[task.WorkspaceID]github.Snapshot{"w-wt": {}, "w-pr": snap}; !reflect.DeepEqual(seen, want) {
+		t.Errorf("Seen = %+v\nwant %+v", seen, want)
+	}
+	got, err := s.Get(ctx, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wt := got.Workspaces[1]; wt.PR == nil || *wt.PR != own || wt.Done {
+		t.Errorf("worktree workspace = %+v, want it to follow %s", wt, own)
 	}
 }
 
