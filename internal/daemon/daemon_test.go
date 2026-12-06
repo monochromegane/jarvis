@@ -317,6 +317,26 @@ func TestNewTaskLeavesNoTaskWhenRexFails(t *testing.T) {
 	assertNoTask(t, s)
 }
 
+func TestNewTaskLeavesNoSessionWhenRecordingFails(t *testing.T) {
+	rexLog := filepath.Join(t.TempDir(), "rex")
+	fakeBin(t, map[string]string{"rex": `echo "$*" >> ` + rexLog + `
+[ "$1" = new ] && ` + rexNewCreated + `
+exit 0`})
+	s := newTaskServer(t)
+	s.store.Close()
+	w := s.postTask(NewTaskRequest{Request: "look into it", Kind: "research", Profile: "main"})
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusInternalServerError, w.Body)
+	}
+	b, _ := os.ReadFile(rexLog)
+	if calls := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"); !slices.Contains(calls, "kill session:s") {
+		t.Errorf("rex calls = %q, want kill session:s", calls)
+	}
+	if dirs, _ := os.ReadDir(filepath.Join(s.cfg.Home, "tasks")); len(dirs) != 0 {
+		t.Errorf("task dirs = %v, want none", dirs)
+	}
+}
+
 type worktreeFixture struct {
 	server         *server
 	task           task.Task
