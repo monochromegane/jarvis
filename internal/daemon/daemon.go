@@ -406,28 +406,45 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("no agent %s in an active task", req.Agent), http.StatusBadRequest)
 		return
 	}
-	st, err := s.waitClaude(r.Context(), t.RexSession, a.RexBlock)
-	switch {
+	switch err := s.deliver(r.Context(), t, a, msg); {
 	case errors.Is(err, errClaudeNotStarted):
-		http.Error(w, fmt.Sprintf("agent %s's Claude did not start within %s", a.ID, s.claudeWait), http.StatusGatewayTimeout)
+		http.Error(w, err.Error(), http.StatusGatewayTimeout)
+		return
+	case errors.As(err, new(blockedError)):
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	json.NewEncoder(w).Encode(a)
+}
+
+type blockedError struct {
+	agent  task.AgentID
+	prompt string
+}
+
+func (e blockedError) Error() string {
+	return fmt.Sprintf("agent %s is waiting at %s in Rex; answer it there first", e.agent, e.prompt)
+}
+
+func (s *server) deliver(ctx context.Context, t task.Task, a task.Agent, msg string) error {
+	st, err := s.waitClaude(ctx, t.RexSession, a.RexBlock)
+	switch {
+	case errors.Is(err, errClaudeNotStarted):
+		return fmt.Errorf("agent %s's Claude did not start within %s: %w", a.ID, s.claudeWait, err)
+	case err != nil:
+		return err
 	case st.State == "blocked":
 		// Claude would take the message's Enter as the prompt's answer and drop the text.
 		prompt := "a " + st.Kind + " prompt"
 		if st.Msg != "" {
 			prompt += " (" + st.Msg + ")"
 		}
-		http.Error(w, fmt.Sprintf("agent %s is waiting at %s in Rex; answer it there first", a.ID, prompt), http.StatusConflict)
-		return
+		return blockedError{a.ID, prompt}
 	}
-	if err := rex.Submit(context.WithoutCancel(r.Context()), t.RexSession, a.RexBlock, msg); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	json.NewEncoder(w).Encode(a)
+	return rex.Submit(context.WithoutCancel(ctx), t.RexSession, a.RexBlock, msg)
 }
 
 type placed struct {
