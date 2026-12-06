@@ -1,7 +1,7 @@
 ---
 name: jarvis-ask
 description: Register a request as a JARVIS task. Use when the user in the JARVIS inbox asks for work to be done, such as development, a PR review, research across repositories, or acting on a pasted Slack thread, or asks for an empty task to start from.
-allowed-tools: Bash(jarvis task new:*), Bash(jarvis task ls)
+allowed-tools: Bash(jarvis task new:*), Bash(jarvis task ls), Bash(jarvis ws new:*), Bash(jarvis agent start:*)
 ---
 
 # jarvis-ask
@@ -25,7 +25,7 @@ Reply to the user in the language they use.
 
 2. Pick the kind:
    - `dev`: changes code and ends in a PR.
-   - `review`: reviews someone else's PR.
+   - `review`: reviews someone else's PR. Follow "Reviewing a PR" below instead of steps 3 to 6.
    - `research`: reads and summarizes. Use this when unsure.
 
 3. Write the request so it stands on its own. The task session starts in an empty directory and cannot see this conversation.
@@ -56,5 +56,34 @@ Reply to the user in the language they use.
    Register one task per independent request.
 
 6. Tell the user the task ID that `jarvis task new` prints, with the title and kind. If it fails because jarvisd is unreachable, tell the user to start `jarvis daemon`.
+
+## Reviewing a PR
+
+All reviews share one task, and each PR gets its own workspace in it. For each PR, as `owner/repo#number`:
+
+1. Find the active task of kind `review` in `jarvis task ls`. If there is none, create it without a request:
+
+   ```sh
+   jarvis task new --title Reviews --kind review
+   ```
+
+2. Open a workspace for the PR in that task. It prints the workspace ID.
+
+   ```sh
+   jarvis ws new --task <task> --pr <owner/repo#number>
+   ```
+
+   If it fails because the PR already has a workspace, do not open another. Tell the user the workspace it names.
+
+3. Start a reviewer agent in the workspace, with a request that stands on its own as in step 3: the PR, its link, what the user wants checked, and any pasted material.
+
+   ```sh
+   jarvis agent start --ws <workspace> --profile reviewer -- "$(cat <<'EOF'
+   <request>
+   EOF
+   )"
+   ```
+
+4. Tell the user the PR and the workspace ID.
 
 Use `jarvis task ls` to list existing tasks when the user asks about them or a request may duplicate one.

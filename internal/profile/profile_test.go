@@ -13,7 +13,7 @@ func TestInstallWritesDefaultsAndKeepsUserEdits(t *testing.T) {
 	if err := profile.Install(dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"main", "shepherd"} {
+	for _, name := range []string{"main", "shepherd", "reviewer"} {
 		p, err := profile.Load(dir, name)
 		if err != nil {
 			t.Fatalf("Load(%s): %v", name, err)
@@ -50,8 +50,8 @@ func TestInstallWritesDefaultsAndKeepsUserEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Errorf("profiles dir holds %v, want only main and shepherd", entries)
+	if len(entries) != 3 {
+		t.Errorf("profiles dir holds %v, want only main, shepherd, and reviewer", entries)
 	}
 }
 

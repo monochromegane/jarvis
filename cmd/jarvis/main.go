@@ -196,7 +196,8 @@ func runUp() error {
 	}
 	env := []string{"env", "JARVIS_HOME=" + h}
 	inboxClaude := []string{"JARVIS_INBOX=1", "claude", "--permission-mode", "dontAsk",
-		"--allowedTools", "Skill(jarvis-ask)", "Bash(jarvis task new:*)", "Bash(jarvis task ls)", "Bash(jarvis task clean:*)"}
+		"--allowedTools", "Skill(jarvis-ask)", "Bash(jarvis task new:*)", "Bash(jarvis task ls)", "Bash(jarvis task clean:*)",
+		"Bash(jarvis ws new:*)", "Bash(jarvis agent start:*)"}
 	created, err := rex.New(ctx, label, inboxDir, append(env, inboxClaude...))
 	if err != nil {
 		return err
