@@ -31,6 +31,7 @@ const usage = `usage:
   jarvis task ls
   jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
   jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
+  jarvis agent send AGENT MESSAGE
   jarvis hook [--title T] working|blocked [question|permission]`
 
 func main() {
@@ -93,10 +94,16 @@ func runWs(args []string) error {
 }
 
 func runAgent(args []string) error {
-	if len(args) == 0 || args[0] != "start" {
+	if len(args) == 0 {
 		return errUsage
 	}
-	return runAgentStart(args[1:])
+	switch args[0] {
+	case "start":
+		return runAgentStart(args[1:])
+	case "send":
+		return runAgentSend(args[1:])
+	}
+	return errUsage
 }
 
 func home() string {
@@ -275,6 +282,17 @@ func runAgentStart(args []string) error {
 	}
 	fmt.Println(a.ID)
 	return nil
+}
+
+func runAgentSend(args []string) error {
+	if len(args) < 2 {
+		return errUsage
+	}
+	msg := strings.Join(args[1:], " ")
+	if strings.TrimSpace(msg) == "" {
+		return errUsage
+	}
+	return daemon.NewClient(home()).Send(context.Background(), daemon.SendRequest{Agent: args[0], Message: msg})
 }
 
 func runTaskLs() error {

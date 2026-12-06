@@ -3,12 +3,14 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -620,5 +622,127 @@ func TestNewAgentLeavesNothingWhenRexFails(t *testing.T) {
 	f.assertLedger(t, before)
 	if files, _ := os.ReadDir(filepath.Join(f.task.Dir, ".jarvis", "agents")); len(files) != 0 {
 		t.Errorf("settings files = %v, want none", files)
+	}
+}
+
+type sendFixture struct {
+	server        *server
+	rexLog, stdin string
+}
+
+func claudeStatus(state, extra string) string {
+	return `{"records":[{"state":"` + state + `"` + extra + `,"app":"claude-code","effective_app":"claude-code","updated_at":"2026-12-06T09:00:00Z","owner":{"pid":1}},` +
+		`{"id":"jarvis","state":"working","app":"jarvis","updated_at":"2026-12-06T09:00:00Z"}]}`
+}
+
+const claudeNotStarted = `{"records":[{"id":"jarvis","state":"working","app":"jarvis","updated_at":"2026-12-06T09:00:00Z"}]}`
+
+func newSendFixture(t *testing.T, statusPerCallLastRepeats ...string) sendFixture {
+	t.Helper()
+	realCat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newAgentFixture(t, blockSplit).server
+	server.claudePoll, server.claudeWait = time.Millisecond, 5*time.Second
+	dir := t.TempDir()
+	for i, st := range statusPerCallLastRepeats {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("status.%d", i+1)), []byte(st), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := sendFixture{server: server, rexLog: filepath.Join(dir, "rex"), stdin: filepath.Join(dir, "stdin")}
+	fakeBin(t, map[string]string{"rex": `echo "$*" >> ` + f.rexLog + `
+case "$1 $2" in
+"block call")
+	n=0
+	[ -f ` + dir + `/count ] && read n < ` + dir + `/count
+	n=$((n + 1))
+	echo $n > ` + dir + `/count
+	[ $n -gt ` + strconv.Itoa(len(statusPerCallLastRepeats)) + ` ] && n=` + strconv.Itoa(len(statusPerCallLastRepeats)) + `
+	exec ` + realCat + ` ` + dir + `/status.$n ;;
+"block send") exec ` + realCat + ` > ` + f.stdin + ` ;;
+esac`})
+	return f
+}
+
+func (f sendFixture) post(req SendRequest) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(req)
+	w := httptest.NewRecorder()
+	f.server.handleSend(w, httptest.NewRequest(http.MethodPost, "/messages", bytes.NewReader(body)))
+	return w
+}
+
+func (f sendFixture) assertRexCalls(t *testing.T, want ...string) {
+	t.Helper()
+	b, _ := os.ReadFile(f.rexLog)
+	if got := strings.Split(strings.TrimSpace(string(b)), "\n"); !reflect.DeepEqual(got, want) {
+		t.Errorf("rex calls = %q\nwant %q", got, want)
+	}
+}
+
+const (
+	statusCall = "block call -s session:s -b block:main program_status {}"
+	sendCall   = "block send -s session:s -b block:main"
+)
+
+func TestSendWaitsForClaudeToStart(t *testing.T) {
+	f := newSendFixture(t, claudeNotStarted, claudeNotStarted, claudeStatus("idle", ""))
+	w := f.post(SendRequest{Agent: "a-main", Message: "  -n rebase onto main\nthen rerun CI \n"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body)
+	}
+	f.assertRexCalls(t, statusCall, statusCall, statusCall, sendCall)
+	if got, _ := os.ReadFile(f.stdin); string(got) != "-n rebase onto main\nthen rerun CI\r" {
+		t.Errorf("sent %q, want the trimmed message and a carriage return", got)
+	}
+}
+
+func TestSendQueuesBehindWorkingClaude(t *testing.T) {
+	f := newSendFixture(t, claudeStatus("working", ""))
+	if w := f.post(SendRequest{Agent: "a-main", Message: "also fix the docs"}); w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body)
+	}
+	f.assertRexCalls(t, statusCall, sendCall)
+	if got, _ := os.ReadFile(f.stdin); string(got) != "also fix the docs\r" {
+		t.Errorf("sent %q", got)
+	}
+}
+
+func TestSendRefusesClaudeAtPermissionPrompt(t *testing.T) {
+	f := newSendFixture(t, claudeStatus("blocked", `,"kind":"permission","msg":"approve Bash: make test"`))
+	w := f.post(SendRequest{Agent: "a-main", Message: "also fix the docs"})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "permission prompt (approve Bash: make test)") {
+		t.Errorf("status = %d (%s), want %d naming the prompt", w.Code, w.Body, http.StatusConflict)
+	}
+	f.assertRexCalls(t, statusCall)
+}
+
+func TestSendGivesUpWhenClaudeNeverStarts(t *testing.T) {
+	f := newSendFixture(t, claudeNotStarted)
+	f.server.claudeWait = 20 * time.Millisecond
+	if w := f.post(SendRequest{Agent: "a-main", Message: "also fix the docs"}); w.Code != http.StatusGatewayTimeout {
+		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusGatewayTimeout, w.Body)
+	}
+	if b, _ := os.ReadFile(f.rexLog); strings.Contains(string(b), "block send") {
+		t.Errorf("rex sent the message:\n%s", b)
+	}
+}
+
+func TestSendRejectsBadInput(t *testing.T) {
+	for name, req := range map[string]SendRequest{
+		"unknown agent":      {Agent: "a-missing", Message: "hi"},
+		"agent of done task": {Agent: "a-done", Message: "hi"},
+		"empty message":      {Agent: "a-main", Message: " \n "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSendFixture(t, claudeStatus("idle", ""))
+			if w := f.post(req); w.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body)
+			}
+			if _, err := os.Stat(f.rexLog); err == nil {
+				t.Errorf("rex was called")
+			}
+		})
 	}
 }

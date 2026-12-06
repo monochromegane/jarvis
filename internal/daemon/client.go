@@ -50,6 +50,15 @@ func (c *Client) NewAgent(ctx context.Context, req NewAgentRequest) (task.Agent,
 	return a, c.do(ctx, http.MethodPost, "/agents", body, &a)
 }
 
+func (c *Client) Send(ctx context.Context, req SendRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	var a task.Agent
+	return c.do(ctx, http.MethodPost, "/messages", body, &a)
+}
+
 func (c *Client) List(ctx context.Context) ([]task.Task, error) {
 	var ts []task.Task
 	return ts, c.do(ctx, http.MethodGet, "/tasks", nil, &ts)

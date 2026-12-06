@@ -48,6 +48,11 @@ type NewAgentRequest struct {
 	Prompt      string
 }
 
+type SendRequest struct {
+	Agent   string
+	Message string
+}
+
 type NewWorkspaceRequest struct {
 	Task          string
 	CallerSession rex.SessionID
@@ -98,12 +103,13 @@ func Run(ctx context.Context, cfg Config) error {
 		<-watched
 	}()
 
-	s := &server{cfg: cfg, store: st}
+	s := &server{cfg: cfg, store: st, claudePoll: 200 * time.Millisecond, claudeWait: 30 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tasks", s.handleNewTask)
 	mux.HandleFunc("GET /tasks", s.handleList)
 	mux.HandleFunc("POST /workspaces", s.handleNewWorkspace)
 	mux.HandleFunc("POST /agents", s.handleNewAgent)
+	mux.HandleFunc("POST /messages", s.handleSend)
 	srv := &http.Server{Handler: mux}
 	go func() {
 		<-ctx.Done()
@@ -116,8 +122,9 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 type server struct {
-	cfg   Config
-	store *store.Store
+	cfg                    Config
+	store                  *store.Store
+	claudePoll, claudeWait time.Duration
 }
 
 func (s *server) handleNewTask(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +348,85 @@ func (s *server) newAgent(ctx context.Context, t task.Task, ws task.Workspace, a
 		return task.Agent{}, errors.Join(err, rex.CloseBlock(ctx, t.RexSession, block), os.Remove(settingsFile))
 	}
 	return a, nil
+}
+
+func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
+	var req SendRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		http.Error(w, "empty message", http.StatusBadRequest)
+		return
+	}
+	ts, err := s.store.Active(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var (
+		t     task.Task
+		a     task.Agent
+		found bool
+	)
+	for _, tk := range ts {
+		for _, ws := range tk.Workspaces {
+			for _, ag := range ws.Agents {
+				if string(ag.ID) == req.Agent {
+					t, a, found = tk, ag, true
+				}
+			}
+		}
+	}
+	if !found {
+		http.Error(w, fmt.Sprintf("no agent %s in an active task", req.Agent), http.StatusBadRequest)
+		return
+	}
+	st, err := s.waitClaude(r.Context(), t.RexSession, a.RexBlock)
+	switch {
+	case errors.Is(err, errClaudeNotStarted):
+		http.Error(w, fmt.Sprintf("agent %s's Claude did not start within %s", a.ID, s.claudeWait), http.StatusGatewayTimeout)
+		return
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	case st.State == "blocked":
+		// Claude would take the message's Enter as the prompt's answer and drop the text.
+		prompt := "a " + st.Kind + " prompt"
+		if st.Msg != "" {
+			prompt += " (" + st.Msg + ")"
+		}
+		http.Error(w, fmt.Sprintf("agent %s is waiting at %s in Rex; answer it there first", a.ID, prompt), http.StatusConflict)
+		return
+	}
+	if err := rex.Send(context.WithoutCancel(r.Context()), t.RexSession, a.RexBlock, msg+"\r"); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	json.NewEncoder(w).Encode(a)
+}
+
+var errClaudeNotStarted = errors.New("claude has not published its status")
+
+// Claude drops the Enter of a message sent before it publishes its status.
+func (s *server) waitClaude(ctx context.Context, session rex.SessionID, block rex.BlockID) (rex.Status, error) {
+	deadline := time.Now().Add(s.claudeWait)
+	for {
+		st, err := rex.ClaudeStatus(ctx, session, block)
+		if err != nil || st.State != "" {
+			return st, err
+		}
+		if time.Now().After(deadline) {
+			return rex.Status{}, errClaudeNotStarted
+		}
+		select {
+		case <-ctx.Done():
+			return rex.Status{}, ctx.Err()
+		case <-time.After(s.claudePoll):
+		}
+	}
 }
 
 func resolveRefs(ctx context.Context, repos []string) ([]task.Ref, error) {

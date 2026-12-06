@@ -17,6 +17,7 @@ const StatusRecordID = "jarvis"
 type Status struct {
 	State     string
 	Kind      string
+	Msg       string
 	UpdatedAt time.Time
 }
 
@@ -105,7 +106,7 @@ func parseEvent(line []byte) (Event, bool) {
 	}
 	switch b.Name {
 	case "program_status_changed":
-		if b.Payload.Record.ID != StatusRecordID {
+		if !jarvisRecord(b.Payload.Record) {
 			return nil, false
 		}
 		st, err := b.Payload.Record.status()
@@ -122,14 +123,27 @@ func parseEvent(line []byte) (Event, bool) {
 }
 
 func ProgramStatus(ctx context.Context, session SessionID, block BlockID) (Status, error) {
+	return programStatus(ctx, session, block, jarvisRecord)
+}
+
+func ClaudeStatus(ctx context.Context, session SessionID, block BlockID) (Status, error) {
+	return programStatus(ctx, session, block, claudeRecord)
+}
+
+func jarvisRecord(r record) bool { return r.ID == StatusRecordID }
+
+// Claude Code publishes its own status record with no ID.
+func claudeRecord(r record) bool { return r.App == "claude-code" }
+
+func programStatus(ctx context.Context, session SessionID, block BlockID, match func(record) bool) (Status, error) {
 	out, err := run(ctx, "block", "call", "-s", string(session), "-b", string(block), "program_status", "{}")
 	if err != nil {
 		return Status{}, err
 	}
-	return parseProgramStatus(out)
+	return parseProgramStatus(out, match)
 }
 
-func parseProgramStatus(out []byte) (Status, error) {
+func parseProgramStatus(out []byte, match func(record) bool) (Status, error) {
 	var v struct {
 		Records []record `json:"records"`
 	}
@@ -137,7 +151,7 @@ func parseProgramStatus(out []byte) (Status, error) {
 		return Status{}, fmt.Errorf("parse program_status output: %w", err)
 	}
 	for _, r := range v.Records {
-		if r.ID == StatusRecordID {
+		if match(r) {
 			return r.status()
 		}
 	}
@@ -146,8 +160,10 @@ func parseProgramStatus(out []byte) (Status, error) {
 
 type record struct {
 	ID        string `json:"id"`
+	App       string `json:"app"`
 	State     string `json:"state"`
 	Kind      string `json:"kind"`
+	Msg       string `json:"msg"`
 	UpdatedAt string `json:"updated_at"`
 }
 
@@ -156,5 +172,5 @@ func (r record) status() (Status, error) {
 	if err != nil {
 		return Status{}, fmt.Errorf("parse program status updated_at: %w", err)
 	}
-	return Status{State: r.State, Kind: r.Kind, UpdatedAt: t}, nil
+	return Status{State: r.State, Kind: r.Kind, Msg: r.Msg, UpdatedAt: t}, nil
 }

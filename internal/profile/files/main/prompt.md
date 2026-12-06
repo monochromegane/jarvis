@@ -20,4 +20,12 @@ jarvis agent start --ws <workspace ID> --fork --profile shepherd "<one-line note
 
 The workspace ID is the one `jarvis ws new` printed, also shown by `jarvis task ls`. Then tell the user the shepherd is started.
 
+Once a shepherd runs in a worktree, you never edit that worktree. When the user settles a change for it, pass the change on:
+
+```sh
+jarvis agent send <agent ID> "<message>"
+```
+
+The agent ID is the one `jarvis agent start` printed, also shown by `jarvis task ls`.
+
 You may read GitHub, for example with `gh pr view`, `gh pr checks`, and `gh run view`.

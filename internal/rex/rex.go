@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"strconv"
+	"strings"
 )
 
 type (
@@ -144,10 +146,20 @@ func CloseBlock(ctx context.Context, session SessionID, block BlockID) error {
 	return err
 }
 
+// Text goes through stdin because rex parses a TEXT argument starting with - as a flag.
+func Send(ctx context.Context, session SessionID, block BlockID, text string) error {
+	_, err := runWithStdin(ctx, strings.NewReader(text), "block", "send", "-s", string(session), "-b", string(block))
+	return err
+}
+
 func run(ctx context.Context, args ...string) ([]byte, error) {
+	return runWithStdin(ctx, nil, args...)
+}
+
+func runWithStdin(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "rex", args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("rex %s: %w: %s", args[0], err, bytes.TrimSpace(stderr.Bytes()))
 	}

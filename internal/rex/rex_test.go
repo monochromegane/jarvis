@@ -53,7 +53,7 @@ func TestParseEvent(t *testing.T) {
 	}{
 		"jarvis status": {
 			line: fmt.Sprintf(statusLine, "jarvis", "jarvis"),
-			want: StatusChanged{Session: "session:s", Block: "block:b", Status: Status{State: "blocked", Kind: "question", UpdatedAt: at}},
+			want: StatusChanged{Session: "session:s", Block: "block:b", Status: Status{State: "blocked", Kind: "question", Msg: "hello", UpdatedAt: at}},
 		},
 		"claude status": {line: fmt.Sprintf(statusLine, "", "")},
 		"jarvis removed": {
@@ -93,15 +93,29 @@ func TestParseEvent(t *testing.T) {
 }
 
 func TestParseProgramStatus(t *testing.T) {
+	out := []byte(`{"records":[` +
+		`{"state":"blocked","kind":"permission","msg":"approve Bash: make","app":"claude-code","effective_app":"claude-code","updated_at":"2026-12-05T06:00:01Z","owner":{"pid":1}},` +
+		`{"id":"jarvis","state":"working","app":"jarvis","updated_at":"2026-12-05T06:00:00Z"}]}`)
 	at := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
-	got, err := parseProgramStatus([]byte(`{"records":[{"id":"","state":"idle","updated_at":"bogus"},{"id":"jarvis","state":"working","app":"jarvis","updated_at":"2026-12-05T06:00:00Z"}]}`))
-	if want := (Status{State: "working", UpdatedAt: at}); err != nil || got.State != want.State || !got.UpdatedAt.Equal(want.UpdatedAt) {
-		t.Fatalf("got %v, %v; want %v", got, err, want)
-	}
-	if got, err := parseProgramStatus([]byte(`{"records":[]}`)); err != nil || got != (Status{}) {
-		t.Fatalf("no records: got %v, %v; want zero Status", got, err)
-	}
-	if _, err := parseProgramStatus([]byte(`not json`)); err == nil {
-		t.Fatal("malformed output: want error")
+	for name, tc := range map[string]struct {
+		match func(record) bool
+		want  Status
+	}{
+		"jarvis": {jarvisRecord, Status{State: "working", UpdatedAt: at}},
+		"claude": {claudeRecord, Status{State: "blocked", Kind: "permission", Msg: "approve Bash: make", UpdatedAt: at.Add(time.Second)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseProgramStatus(out, tc.match)
+			got.UpdatedAt = got.UpdatedAt.UTC()
+			if err != nil || got != tc.want {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
+			}
+			if got, err := parseProgramStatus([]byte(`{"records":[]}`), tc.match); err != nil || got != (Status{}) {
+				t.Fatalf("no records: got %v, %v; want zero Status", got, err)
+			}
+			if _, err := parseProgramStatus([]byte(`not json`), tc.match); err == nil {
+				t.Fatal("malformed output: want error")
+			}
+		})
 	}
 }

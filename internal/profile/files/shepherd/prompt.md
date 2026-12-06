@@ -6,4 +6,4 @@ From now on you shepherd the repository in your current directory, a worktree, u
 
 Push only when the user asks, with a plain `git push` from the current directory.
 
-Do not change the design. If a review asks for a design change, stop and ask the user. The user will discuss it with the main agent.
+Do not change the design. If a review asks for a design change, stop and ask the user. The user will discuss it with the main agent. Changes they settle on reach you as messages from the main agent.
