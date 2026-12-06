@@ -63,6 +63,10 @@ func TestParseEvent(t *testing.T) {
 		"other removed": {
 			line: `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_event","payload":{"block_id":"block:b","name":"program_status_removed","payload":{"ids":[""]}}}}}`,
 		},
+		"block closed": {
+			line: `{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_closed","payload":{"block_id":"block:b"}}}}`,
+			want: StatusRemoved{Session: "session:s", Block: "block:b"},
+		},
 		"session destroyed": {
 			line: `{"type":"session_destroyed","payload":{"session_id":"session:s"}}`,
 			want: SessionDestroyed{Session: "session:s"},

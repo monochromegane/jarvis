@@ -93,10 +93,16 @@ func parseEvent(line []byte) (Event, bool) {
 	if v.Type == "session_destroyed" {
 		return SessionDestroyed{s}, true
 	}
-	if v.Type != "session_event" || v.Payload.Event.Type != "block_event" {
+	if v.Type != "session_event" {
 		return nil, false
 	}
 	b := v.Payload.Event.Payload
+	if v.Payload.Event.Type == "block_closed" {
+		return StatusRemoved{s, b.BlockID}, true
+	}
+	if v.Payload.Event.Type != "block_event" {
+		return nil, false
+	}
 	switch b.Name {
 	case "program_status_changed":
 		if b.Payload.Record.ID != StatusRecordID {
