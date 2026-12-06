@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -147,6 +149,30 @@ func TestSchemaVersionMismatchRecreates(t *testing.T) {
 	}
 	if err := s.Insert(ctx, newTask("t-new")); err != nil {
 		t.Errorf("insert into recreated ledger: %v", err)
+	}
+}
+
+func TestOpenKeepsURIMetacharactersInPath(t *testing.T) {
+	dir := t.TempDir()
+	for i, name := range []string{"a#1 %20?x", "a#2"} {
+		path := filepath.Join(dir, name, "jarvis.db")
+		if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s, err := store.OpenOrReset(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if list, err := s.List(ctx); err != nil || len(list) != 0 {
+			t.Errorf("%s: List = %+v, %v; want a new empty ledger", name, list, err)
+		}
+		if err := s.Insert(ctx, newTask(task.ID(fmt.Sprintf("t-%d", i)))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("ledger is not at %s: %v", path, err)
+		}
 	}
 }
 
