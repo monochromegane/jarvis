@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/monochromegane/jarvis/internal/daemon/store"
 	"github.com/monochromegane/jarvis/internal/ghq"
 	"github.com/monochromegane/jarvis/internal/git"
+	"github.com/monochromegane/jarvis/internal/profile"
 	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -28,11 +30,14 @@ type Config struct {
 
 func SocketPath(home string) string { return filepath.Join(home, "jarvisd.sock") }
 
+func ProfilesDir(home string) string { return filepath.Join(home, "profiles") }
+
 type NewTaskRequest struct {
 	Request string
 	Title   string
 	Kind    string
 	Refs    []string
+	Profile string
 }
 
 type NewWorkspaceRequest struct {
@@ -131,7 +136,17 @@ func (s *server) handleNewTask(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = titleFrom(request)
 	}
-	t, err := s.newTask(context.WithoutCancel(r.Context()), request, title, kind, refs)
+	p, err := profile.Load(ProfilesDir(s.cfg.Home), req.Profile)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	settings, err := withHooks(p.Settings, jarvisHooks(title))
+	if err != nil {
+		http.Error(w, fmt.Sprintf("profile %s: %v", p.Name, err), http.StatusBadRequest)
+		return
+	}
+	t, err := s.newTask(context.WithoutCancel(r.Context()), request, title, kind, refs, p, settings)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -258,12 +273,14 @@ func resolveRefs(ctx context.Context, repos []string) ([]task.Ref, error) {
 	return refs, nil
 }
 
-func (s *server) newTask(ctx context.Context, request, title string, kind task.Kind, refs []task.Ref) (task.Task, error) {
+func (s *server) newTask(ctx context.Context, request, title string, kind task.Kind, refs []task.Ref, p profile.Profile, settings map[string]any) (task.Task, error) {
 	now := time.Now()
 	id := task.NewID(now)
 	dir := filepath.Join(s.cfg.Home, "tasks", string(id))
-	settings, err := writeSettings(dir, title)
-	if err != nil {
+	agentID := task.NewAgentID()
+	settingsFile := filepath.Join(dir, ".jarvis", "agents", string(agentID)+".json")
+	if err := writeJSON(settingsFile, settings); err != nil {
+		os.RemoveAll(dir)
 		return task.Task{}, err
 	}
 	claudeID := newUUID()
@@ -271,8 +288,11 @@ func (s *server) newTask(ctx context.Context, request, title string, kind task.K
 	for _, r := range refs {
 		cmd = append(cmd, "--add-dir", r.Source)
 	}
-	// claude's --add-dir is variadic and would take the request as another directory without "--".
-	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settings, "--", request)
+	cmd = append(cmd, "--session-id", string(claudeID), "--settings", settingsFile)
+	if p.PromptFile != "" {
+		cmd = append(cmd, "--append-system-prompt-file", p.PromptFile)
+	}
+	cmd = append(cmd, "--", request)
 	created, err := rex.New(ctx, title, dir, cmd)
 	if err != nil {
 		os.RemoveAll(dir)
@@ -283,7 +303,7 @@ func (s *server) newTask(ctx context.Context, request, title string, kind task.K
 		RexSession: created.Session,
 		Workspaces: []task.Workspace{{
 			ID: task.NewWorkspaceID(), Dir: dir, RexWindow: created.Window,
-			Agents: []task.Agent{{ID: task.NewAgentID(), ClaudeID: claudeID, RexBlock: created.Block}},
+			Agents: []task.Agent{{ID: agentID, ClaudeID: claudeID, RexBlock: created.Block, Profile: p.Name}},
 		}},
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -293,27 +313,55 @@ func (s *server) newTask(ctx context.Context, request, title string, kind task.K
 	return s.store.Get(ctx, id)
 }
 
-func writeSettings(dir, title string) (string, error) {
-	hookCmd := func(args ...string) []map[string]any {
+func jarvisHooks(title string) map[string][]any {
+	group := func(matcher string, args ...string) []any {
 		cmd := "jarvis hook --title " + shellQuote(title) + " " + strings.Join(args, " ")
-		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": cmd}}}}
+		g := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": cmd}}}
+		if matcher != "" {
+			g["matcher"] = matcher
+		}
+		return []any{g}
 	}
-	permission := hookCmd("blocked", "permission")
-	permission[0]["matcher"] = "permission_prompt"
-	settings := map[string]any{"hooks": map[string]any{
-		"UserPromptSubmit": hookCmd("working"),
-		"Stop":             hookCmd("blocked", "question"),
-		"Notification":     permission,
-	}}
-	b, err := json.MarshalIndent(settings, "", "  ")
+	return map[string][]any{
+		"UserPromptSubmit": group("", "working"),
+		"Stop":             group("", "blocked", "question"),
+		"Notification":     group("permission_prompt", "blocked", "permission"),
+	}
+}
+
+// withHooks exists because claude applies only the last --settings it is given.
+func withHooks(settings map[string]any, hooks map[string][]any) (map[string]any, error) {
+	merged := map[string]any{}
+	if h, ok := settings["hooks"]; ok {
+		m, ok := h.(map[string]any)
+		if !ok {
+			return nil, errors.New("hooks must be an object")
+		}
+		maps.Copy(merged, m)
+	}
+	for event, groups := range hooks {
+		var own []any
+		if g, ok := merged[event]; ok {
+			if own, ok = g.([]any); !ok {
+				return nil, fmt.Errorf("hooks.%s must be an array", event)
+			}
+		}
+		merged[event] = append(slices.Clone(own), groups...)
+	}
+	out := maps.Clone(settings)
+	out["hooks"] = merged
+	return out, nil
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return "", err
+		return err
 	}
-	path := filepath.Join(dir, ".jarvis", "claude-settings.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", err
+		return err
 	}
-	return path, os.WriteFile(path, b, 0o644)
+	return os.WriteFile(path, b, 0o644)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

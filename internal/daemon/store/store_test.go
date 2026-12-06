@@ -41,7 +41,7 @@ func started(tk task.Task, n string) task.Task {
 	tk.RexSession = rex.SessionID("session:" + n)
 	tk.Workspaces = []task.Workspace{{
 		ID: task.WorkspaceID("w-" + n), Dir: tk.Dir, RexWindow: rex.WindowID("window:" + n),
-		Agents: []task.Agent{{ID: task.AgentID("a-" + n), ClaudeID: task.ClaudeID("claude-" + n), RexBlock: rex.BlockID("block:" + n)}},
+		Agents: []task.Agent{{ID: task.AgentID("a-" + n), ClaudeID: task.ClaudeID("claude-" + n), RexBlock: rex.BlockID("block:" + n), Profile: "main"}},
 	}}
 	return tk
 }
@@ -55,7 +55,7 @@ func TestTaskTreeRoundTrip(t *testing.T) {
 	tk.Refs = []task.Ref{{Repo: "owner/zeta", Source: "/src/zeta"}, {Repo: "owner/alpha", Source: "/src/alpha"}}
 	tk.Workspaces = append(tk.Workspaces, task.Workspace{
 		ID: "w-2", Dir: "/wt/2", RexWindow: "window:2",
-		Agents: []task.Agent{{ID: "a-2", ClaudeID: "claude-2", RexBlock: "block:2"}, {ID: "a-3", ClaudeID: "claude-3", RexBlock: "block:3"}},
+		Agents: []task.Agent{{ID: "a-2", ClaudeID: "claude-2", RexBlock: "block:2", Profile: "main"}, {ID: "a-3", ClaudeID: "claude-3", RexBlock: "block:3", Profile: "shepherd"}},
 	}, task.Workspace{ID: "w-3", Dir: "/wt/3", RexWindow: "window:3"})
 	for _, x := range []task.Task{queued, tk} {
 		if err := s.Insert(ctx, x); err != nil {

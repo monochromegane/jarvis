@@ -18,6 +18,7 @@ import (
 	"github.com/monochromegane/jarvis/internal/daemon"
 	"github.com/monochromegane/jarvis/internal/hook"
 	"github.com/monochromegane/jarvis/internal/inbox"
+	"github.com/monochromegane/jarvis/internal/profile"
 	"github.com/monochromegane/jarvis/internal/rex"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -26,7 +27,7 @@ const usage = `usage:
   jarvis init
   jarvis up
   jarvis daemon [-- CLAUDE_ARG...]
-  jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... REQUEST
+  jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] REQUEST
   jarvis task ls
   jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
   jarvis hook [--title T] working|blocked [question|permission]`
@@ -109,6 +110,9 @@ func runInit() error {
 		return err
 	}
 	if err := inbox.Install(inboxDir); err != nil {
+		return err
+	}
+	if err := profile.Install(daemon.ProfilesDir(h)); err != nil {
 		return err
 	}
 	if _, err := exec.LookPath("jarvis"); err != nil {
@@ -207,9 +211,10 @@ func runTaskNew(args []string) error {
 		refs = append(refs, r)
 		return nil
 	})
+	prof := fs.String("profile", "main", "agent profile, a directory under $JARVIS_HOME/profiles")
 	fs.Parse(args)
 	t, err := daemon.NewClient(home()).NewTask(context.Background(), daemon.NewTaskRequest{
-		Request: strings.Join(fs.Args(), " "), Title: *title, Kind: *kind, Refs: refs,
+		Request: strings.Join(fs.Args(), " "), Title: *title, Kind: *kind, Refs: refs, Profile: *prof,
 	})
 	if err != nil {
 		return err
@@ -251,15 +256,15 @@ func runTaskLs() error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tWORKTREE\tAGENT")
+	fmt.Fprintln(w, "TASK\tTITLE\tKIND\tPHASE\tWS\tWORKTREE\tAGENT\tPROFILE")
 	for _, t := range ts {
 		taskCols := fmt.Sprintf("%s\t%s\t%s\t%s", t.ID, t.Title, t.Kind, t.Phase)
-		row := func(ws, worktree, agent string) {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", taskCols, ws, worktree, agent)
+		row := func(ws, worktree, agent, prof string) {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", taskCols, ws, worktree, agent, prof)
 			taskCols = "\t\t\t"
 		}
 		if len(t.Workspaces) == 0 {
-			row("-", "-", "-")
+			row("-", "-", "-", "-")
 		}
 		for _, ws := range t.Workspaces {
 			worktree := "-"
@@ -267,10 +272,10 @@ func runTaskLs() error {
 				worktree = fmt.Sprintf("%s@%s", wt.Repo, wt.Branch)
 			}
 			if len(ws.Agents) == 0 {
-				row(string(ws.ID), worktree, "-")
+				row(string(ws.ID), worktree, "-", "-")
 			}
 			for _, a := range ws.Agents {
-				row(string(ws.ID), worktree, string(a.ID))
+				row(string(ws.ID), worktree, string(a.ID), a.Profile)
 			}
 		}
 	}

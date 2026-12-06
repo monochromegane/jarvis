@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
+	"github.com/monochromegane/jarvis/internal/profile"
 	"github.com/monochromegane/jarvis/internal/task"
 )
 
@@ -28,6 +29,41 @@ func fakeBin(t *testing.T, scripts map[string]string) {
 	t.Setenv("PATH", bin)
 }
 
+func newTaskServer(t *testing.T, claudeArgs ...string) *server {
+	t.Helper()
+	home := t.TempDir()
+	if err := profile.Install(ProfilesDir(home)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenOrReset(filepath.Join(home, "jarvis.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return &server{cfg: Config{Home: home, ClaudeArgs: claudeArgs}, store: st}
+}
+
+func (s *server) postTask(req NewTaskRequest) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(req)
+	w := httptest.NewRecorder()
+	s.handleNewTask(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
+	return w
+}
+
+func assertNoTask(t *testing.T, s *server) {
+	t.Helper()
+	ts, err := s.store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 0 {
+		t.Errorf("tasks = %+v, want none", ts)
+	}
+	if dirs, _ := os.ReadDir(filepath.Join(s.cfg.Home, "tasks")); len(dirs) != 0 {
+		t.Errorf("task dirs = %v, want none", dirs)
+	}
+}
+
 func TestNewTaskRejectsBadRefs(t *testing.T) {
 	fakeBin(t, map[string]string{"ghq": `[ "$4" = owner/cloned ] && echo /src/owner/cloned; exit 0`})
 	for name, refs := range map[string][]string{
@@ -37,13 +73,179 @@ func TestNewTaskRejectsBadRefs(t *testing.T) {
 		"duplicate":      {"owner/cloned", "owner/cloned"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			body, _ := json.Marshal(NewTaskRequest{Request: "read it", Kind: "research", Refs: refs})
-			w := httptest.NewRecorder()
-			(&server{}).handleNewTask(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
+			s := newTaskServer(t)
+			w := s.postTask(NewTaskRequest{Request: "read it", Kind: "research", Refs: refs, Profile: "main"})
 			if w.Code != http.StatusBadRequest {
 				t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body)
 			}
+			assertNoTask(t, s)
 		})
+	}
+}
+
+const rexNewCreated = `echo '{"session_id":"session:s","initial_windows":[{"window_id":"window:w","block_ids":["block:b"]}]}'`
+
+func TestNewTaskLaunchesClaudeWithProfile(t *testing.T) {
+	argv := filepath.Join(t.TempDir(), "argv")
+	fakeBin(t, map[string]string{
+		"ghq": `[ "$4" = owner/cloned ] && echo /src/owner/cloned; exit 0`,
+		"rex": `printf '%s\n' "$@" > ` + argv + `
+` + rexNewCreated,
+	})
+	s := newTaskServer(t, "--permission-mode", "auto")
+	w := s.postTask(NewTaskRequest{Request: "look into it", Title: "Bob's task", Kind: "dev", Refs: []string{"owner/cloned"}, Profile: "main"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body)
+	}
+	var got task.Task
+	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := s.store.Get(t.Context(), got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded.Workspaces) != 1 || len(recorded.Workspaces[0].Agents) != 1 {
+		t.Fatalf("recorded = %+v, want one workspace with one agent", recorded)
+	}
+	agent := recorded.Workspaces[0].Agents[0]
+	if agent.Profile != "main" {
+		t.Errorf("agent profile = %q, want main", agent.Profile)
+	}
+
+	settingsFile := filepath.Join(recorded.Dir, ".jarvis", "agents", string(agent.ID)+".json")
+	b, _ := os.ReadFile(argv)
+	gotArgv := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	wantArgv := []string{"new", "Bob's task", "--cwd", recorded.Dir, "--json", "--",
+		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/cloned",
+		"--session-id", string(agent.ClaudeID), "--settings", settingsFile,
+		"--append-system-prompt-file", filepath.Join(s.cfg.Home, "profiles", "main", "prompt.md"),
+		"--", "look into it"}
+	if !reflect.DeepEqual(gotArgv, wantArgv) {
+		t.Errorf("rex argv = %q\nwant %q", gotArgv, wantArgv)
+	}
+
+	raw, err := os.ReadFile(settingsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s:\n%s", settingsFile, raw)
+	var settings struct {
+		Permissions any
+		Hooks       map[string][]struct {
+			Matcher string
+			Hooks   []struct{ Type, Command string }
+		}
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	mainProfile, err := profile.Load(ProfilesDir(s.cfg.Home), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(settings.Permissions, mainProfile.Settings["permissions"]) {
+		t.Errorf("permissions = %v, want the main profile's %v", settings.Permissions, mainProfile.Settings["permissions"])
+	}
+	for event, want := range map[string]string{
+		"UserPromptSubmit": `jarvis hook --title 'Bob'\''s task' working`,
+		"Stop":             `jarvis hook --title 'Bob'\''s task' blocked question`,
+		"Notification":     `jarvis hook --title 'Bob'\''s task' blocked permission`,
+	} {
+		gs := settings.Hooks[event]
+		if len(gs) != 1 || len(gs[0].Hooks) != 1 || gs[0].Hooks[0].Type != "command" || gs[0].Hooks[0].Command != want {
+			t.Errorf("hooks.%s = %+v, want one command %q", event, gs, want)
+		}
+	}
+	if m := settings.Hooks["Notification"][0].Matcher; m != "permission_prompt" {
+		t.Errorf("Notification matcher = %q, want permission_prompt", m)
+	}
+}
+
+func TestNewTaskRejectsBadProfiles(t *testing.T) {
+	rexLog := filepath.Join(t.TempDir(), "rex")
+	fakeBin(t, map[string]string{"rex": `echo "$*" >> ` + rexLog + `
+` + rexNewCreated})
+	for name, settings := range map[string]string{
+		"":                 "",
+		"missing":          "",
+		"../profiles/main": "",
+		"array":            `[]`,
+		"badhooks":         `{"hooks": ["not", "an", "object"]}`,
+		"badevent":         `{"hooks": {"Stop": {"not": "an array"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTaskServer(t)
+			if settings != "" {
+				dir := filepath.Join(ProfilesDir(s.cfg.Home), name)
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := s.postTask(NewTaskRequest{Request: "look into it", Kind: "research", Profile: name})
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body)
+			}
+			assertNoTask(t, s)
+			if _, err := os.Stat(rexLog); err == nil {
+				t.Errorf("rex was called")
+			}
+		})
+	}
+}
+
+func TestWithHooksAppendsJarvisHooksToProfileHooks(t *testing.T) {
+	profileSettings := map[string]any{}
+	if err := json.Unmarshal([]byte(`{
+		"model": "opus",
+		"permissions": {"deny": ["Bash(git push:*)"]},
+		"hooks": {
+			"Stop": [{"hooks": [{"type": "command", "command": "mine-stop"}]}],
+			"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine-pre"}]}]
+		}
+	}`), &profileSettings); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := json.Marshal(profileSettings)
+	jarvis := map[string][]any{
+		"Stop":         {map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "jarvis-stop"}}}},
+		"Notification": {map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "jarvis-note"}}}},
+	}
+	got, err := withHooks(profileSettings, jarvis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, _ := json.Marshal(got)
+	var gotAny, want any
+	json.Unmarshal(gotJSON, &gotAny)
+	json.Unmarshal([]byte(`{
+		"model": "opus",
+		"permissions": {"deny": ["Bash(git push:*)"]},
+		"hooks": {
+			"Stop": [
+				{"hooks": [{"type": "command", "command": "mine-stop"}]},
+				{"hooks": [{"type": "command", "command": "jarvis-stop"}]}
+			],
+			"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine-pre"}]}],
+			"Notification": [{"hooks": [{"type": "command", "command": "jarvis-note"}]}]
+		}
+	}`), &want)
+	if !reflect.DeepEqual(gotAny, want) {
+		t.Errorf("merged = %s", gotJSON)
+	}
+	if after, _ := json.Marshal(profileSettings); !bytes.Equal(before, after) {
+		t.Errorf("profile settings changed to %s, want %s", after, before)
+	}
+
+	noHooks, err := withHooks(map[string]any{"model": "opus"}, jarvis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hooks, _ := noHooks["hooks"].(map[string]any); len(hooks) != 2 || noHooks["model"] != "opus" {
+		t.Errorf("merged without profile hooks = %v", noHooks)
 	}
 }
 
@@ -66,27 +268,12 @@ func TestPrepareHomeRestrictsExistingHome(t *testing.T) {
 
 func TestNewTaskLeavesNoTaskWhenRexFails(t *testing.T) {
 	fakeBin(t, map[string]string{"rex": "echo boom >&2; exit 1"})
-	home := t.TempDir()
-	st, err := store.OpenOrReset(filepath.Join(home, "jarvis.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	s := &server{cfg: Config{Home: home}, store: st}
-
-	body, _ := json.Marshal(NewTaskRequest{Request: "look into it", Kind: "research"})
-	w := httptest.NewRecorder()
-	s.handleNewTask(w, httptest.NewRequest(http.MethodPost, "/tasks", bytes.NewReader(body)))
+	s := newTaskServer(t)
+	w := s.postTask(NewTaskRequest{Request: "look into it", Kind: "research", Profile: "main"})
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusInternalServerError, w.Body)
 	}
-	ts, err := st.List(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ts) != 0 {
-		t.Errorf("tasks = %+v, want none", ts)
-	}
+	assertNoTask(t, s)
 }
 
 type worktreeFixture struct {

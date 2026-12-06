@@ -48,7 +48,8 @@ CREATE TABLE agents (
   id           TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
   claude_id    TEXT NOT NULL,
-  rex_block    TEXT NOT NULL
+  rex_block    TEXT NOT NULL,
+  profile      TEXT NOT NULL
 );
 CREATE TABLE artifacts (
   key          TEXT PRIMARY KEY,
@@ -163,8 +164,8 @@ func insertWorkspace(ctx context.Context, tx *sql.Tx, id task.ID, w task.Workspa
 		return err
 	}
 	for _, a := range w.Agents {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (id, workspace_id, claude_id, rex_block) VALUES (?, ?, ?, ?)`,
-			a.ID, w.ID, a.ClaudeID, a.RexBlock); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agents (id, workspace_id, claude_id, rex_block, profile) VALUES (?, ?, ?, ?, ?)`,
+			a.ID, w.ID, a.ClaudeID, a.RexBlock, a.Profile); err != nil {
 			return err
 		}
 	}
@@ -256,8 +257,10 @@ func (s *Store) list(ctx context.Context, where string, args ...any) ([]task.Tas
 		ws task.WorkspaceID
 		task.Agent
 	}
-	agents, err := query(ctx, tx, `SELECT workspace_id, id, claude_id, rex_block FROM agents ORDER BY rowid`, nil,
-		func(row scanner) (a agent, err error) { return a, row.Scan(&a.ws, &a.ID, &a.ClaudeID, &a.RexBlock) })
+	agents, err := query(ctx, tx, `SELECT workspace_id, id, claude_id, rex_block, profile FROM agents ORDER BY rowid`, nil,
+		func(row scanner) (a agent, err error) {
+			return a, row.Scan(&a.ws, &a.ID, &a.ClaudeID, &a.RexBlock, &a.Profile)
+		})
 	if err != nil {
 		return nil, err
 	}

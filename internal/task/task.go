@@ -130,6 +130,7 @@ type Agent struct {
 	ID       AgentID
 	ClaudeID ClaudeID
 	RexBlock rex.BlockID
+	Profile  string
 }
 
 type ArtifactKind string
