@@ -401,7 +401,7 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("agent %s is waiting at %s in Rex; answer it there first", a.ID, prompt), http.StatusConflict)
 		return
 	}
-	if err := rex.Send(context.WithoutCancel(r.Context()), t.RexSession, a.RexBlock, msg+"\r"); err != nil {
+	if err := rex.Submit(context.WithoutCancel(r.Context()), t.RexSession, a.RexBlock, msg); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

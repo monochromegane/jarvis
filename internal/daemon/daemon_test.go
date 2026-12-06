@@ -684,6 +684,7 @@ func (f sendFixture) assertRexCalls(t *testing.T, want ...string) {
 const (
 	statusCall = "block call -s session:s -b block:main program_status {}"
 	sendCall   = "block send -s session:s -b block:main"
+	enterCall  = "block send-key -s session:s -b block:main enter"
 )
 
 func TestSendWaitsForClaudeToStart(t *testing.T) {
@@ -692,9 +693,9 @@ func TestSendWaitsForClaudeToStart(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", w.Code, w.Body)
 	}
-	f.assertRexCalls(t, statusCall, statusCall, statusCall, sendCall)
-	if got, _ := os.ReadFile(f.stdin); string(got) != "-n rebase onto main\nthen rerun CI\r" {
-		t.Errorf("sent %q, want the trimmed message and a carriage return", got)
+	f.assertRexCalls(t, statusCall, statusCall, statusCall, sendCall, enterCall)
+	if got, _ := os.ReadFile(f.stdin); string(got) != "-n rebase onto main\nthen rerun CI" {
+		t.Errorf("sent %q, want the trimmed message", got)
 	}
 }
 
@@ -703,8 +704,8 @@ func TestSendQueuesBehindWorkingClaude(t *testing.T) {
 	if w := f.post(SendRequest{Agent: "a-main", Message: "also fix the docs"}); w.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", w.Code, w.Body)
 	}
-	f.assertRexCalls(t, statusCall, sendCall)
-	if got, _ := os.ReadFile(f.stdin); string(got) != "also fix the docs\r" {
+	f.assertRexCalls(t, statusCall, sendCall, enterCall)
+	if got, _ := os.ReadFile(f.stdin); string(got) != "also fix the docs" {
 		t.Errorf("sent %q", got)
 	}
 }

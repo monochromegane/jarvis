@@ -147,8 +147,12 @@ func CloseBlock(ctx context.Context, session SessionID, block BlockID) error {
 }
 
 // Text goes through stdin because rex parses a TEXT argument starting with - as a flag.
-func Send(ctx context.Context, session SessionID, block BlockID, text string) error {
-	_, err := runWithStdin(ctx, strings.NewReader(text), "block", "send", "-s", string(session), "-b", string(block))
+// Enter is a separate key press: Claude takes long text as a paste and keeps a trailing CR in it.
+func Submit(ctx context.Context, session SessionID, block BlockID, text string) error {
+	if _, err := runWithStdin(ctx, strings.NewReader(text), "block", "send", "-s", string(session), "-b", string(block)); err != nil {
+		return err
+	}
+	_, err := run(ctx, "block", "send-key", "-s", string(session), "-b", string(block), "enter")
 	return err
 }
 
