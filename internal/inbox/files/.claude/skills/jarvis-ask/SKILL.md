@@ -75,15 +75,12 @@ All reviews share one task, and each PR gets its own workspace in it. For each P
 
    If it fails because the PR already has a workspace, do not open another. Tell the user the workspace it names.
 
-3. Start a reviewer agent in the workspace, with a request that stands on its own as in step 3: the PR, its link, what the user wants checked, and any pasted material.
+3. Start a reviewer agent in the workspace. Its first message runs the `pr-explain` skill on the PR's URL, and nothing else: the user gives review instructions in the workspace after reading the explanation.
 
    ```sh
-   jarvis agent start --ws <workspace> --profile reviewer -- "$(cat <<'EOF'
-   <request>
-   EOF
-   )"
+   jarvis agent start --ws <workspace> --profile reviewer -- "/pr-explain https://github.com/<owner>/<repo>/pull/<number>"
    ```
 
-4. Tell the user the PR and the workspace ID.
+4. Tell the user the PR and the workspace ID. If the user said what to look for in the review, tell them to say it in that workspace.
 
 Use `jarvis task ls` to list existing tasks when the user asks about them or a request may duplicate one.
