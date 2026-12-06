@@ -25,6 +25,7 @@ import (
 type Config struct {
 	Home       string
 	ClaudeArgs []string
+	PRInterval time.Duration
 }
 
 func SocketPath(home string) string { return filepath.Join(home, "jarvisd.sock") }
@@ -93,17 +94,15 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	watched := make(chan struct{})
-	go func() {
-		watch(ctx, st, cancel)
-		close(watched)
-	}()
+	s := &server{cfg: cfg, store: st, claudePoll: 200 * time.Millisecond, claudeWait: 30 * time.Second}
+	var wg sync.WaitGroup
+	wg.Go(func() { watch(ctx, st, cancel) })
+	wg.Go(func() { s.followPRs(ctx) })
 	defer func() {
 		cancel()
-		<-watched
+		wg.Wait()
 	}()
 
-	s := &server{cfg: cfg, store: st, claudePoll: 200 * time.Millisecond, claudeWait: 30 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tasks", s.handleNewTask)
 	mux.HandleFunc("GET /tasks", s.handleList)

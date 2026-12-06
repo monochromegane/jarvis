@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/monochromegane/jarvis/internal/claude"
 	"github.com/monochromegane/jarvis/internal/daemon"
@@ -26,7 +27,7 @@ import (
 const usage = `usage:
   jarvis init
   jarvis up
-  jarvis daemon [-- CLAUDE_ARG...]
+  jarvis daemon [--pr-interval DURATION] [-- CLAUDE_ARG...]
   jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] [REQUEST]
   jarvis task ls
   jarvis task clean [--force] [--done] [TASK...]
@@ -221,10 +222,14 @@ func executable() (string, error) {
 
 func runDaemon(args []string) error {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	prInterval := fs.Duration("pr-interval", 3*time.Minute, "how often to check followed pull requests on GitHub")
 	fs.Parse(args)
+	if *prInterval <= 0 {
+		return fmt.Errorf("%w: --pr-interval must be positive", errUsage)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return daemon.Run(ctx, daemon.Config{Home: home(), ClaudeArgs: fs.Args()})
+	return daemon.Run(ctx, daemon.Config{Home: home(), ClaudeArgs: fs.Args(), PRInterval: *prInterval})
 }
 
 func runTaskNew(args []string) error {
