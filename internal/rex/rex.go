@@ -96,6 +96,11 @@ func parseSessions(out []byte) ([]Session, error) {
 	return v.Sessions, nil
 }
 
+func Kill(ctx context.Context, session SessionID) error {
+	_, err := run(ctx, "kill", string(session))
+	return err
+}
+
 func RenameWindow(ctx context.Context, session SessionID, window WindowID, label string) error {
 	_, err := run(ctx, "window", "rename", "-s", string(session), string(window), label)
 	return err

@@ -3,7 +3,9 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -49,10 +51,44 @@ func AddWorktree(ctx context.Context, clone, dir, branch, base string) error {
 
 func RemoveWorktree(ctx context.Context, clone, dir, branch string) error {
 	if _, err := run(ctx, "-C", clone, "worktree", "remove", "--force", dir); err != nil {
-		return err
+		if _, serr := os.Stat(dir); !errors.Is(serr, os.ErrNotExist) {
+			return err
+		}
+		if _, err := run(ctx, "-C", clone, "worktree", "prune"); err != nil {
+			return err
+		}
 	}
-	_, err := run(ctx, "-C", clone, "branch", "-D", branch)
-	return err
+	if _, err := run(ctx, "-C", clone, "branch", "-D", branch); err != nil {
+		if exists, xerr := branchExists(ctx, clone, branch); xerr != nil || exists {
+			return err
+		}
+	}
+	return nil
+}
+
+func Dirty(ctx context.Context, dir string) (bool, error) {
+	out, err := run(ctx, "-C", dir, "status", "--porcelain")
+	return len(bytes.TrimSpace(out)) > 0, err
+}
+
+func CommitsOnNoRemote(ctx context.Context, clone, branch string) (int, error) {
+	if exists, err := branchExists(ctx, clone, branch); err != nil || !exists {
+		return 0, err
+	}
+	out, err := run(ctx, "-C", clone, "rev-list", "refs/heads/"+branch, "--not", "--remotes")
+	if err != nil {
+		return 0, err
+	}
+	return len(strings.Fields(string(out))), nil
+}
+
+func branchExists(ctx context.Context, clone, branch string) (bool, error) {
+	_, err := run(ctx, "-C", clone, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func run(ctx context.Context, args ...string) ([]byte, error) {

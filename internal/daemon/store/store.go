@@ -197,6 +197,12 @@ func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now ti
 	return err
 }
 
+func (s *Store) MovePhase(ctx context.Context, id task.ID, from, to task.Phase, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET phase = ?, updated_at = ? WHERE id = ? AND phase = ?`,
+		to, sortableTime(now), id, from)
+	return err
+}
+
 func (s *Store) AddArtifact(ctx context.Context, ws task.WorkspaceID, a task.Artifact) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts (key, workspace_id, kind) VALUES (?, ?, ?)`, a.Key(), ws, a.Kind)
 	var se sqlite3.Error

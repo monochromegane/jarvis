@@ -59,6 +59,15 @@ func (c *Client) Send(ctx context.Context, req SendRequest) error {
 	return c.do(ctx, http.MethodPost, "/messages", body, &a)
 }
 
+func (c *Client) Clean(ctx context.Context, req CleanRequest) ([]CleanResult, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	var rs []CleanResult
+	return rs, c.do(ctx, http.MethodPost, "/tasks/clean", body, &rs)
+}
+
 func (c *Client) List(ctx context.Context) ([]task.Task, error) {
 	var ts []task.Task
 	return ts, c.do(ctx, http.MethodGet, "/tasks", nil, &ts)

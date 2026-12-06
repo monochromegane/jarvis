@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/monochromegane/jarvis/internal/daemon/store"
@@ -107,6 +108,7 @@ func Run(ctx context.Context, cfg Config) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tasks", s.handleNewTask)
 	mux.HandleFunc("GET /tasks", s.handleList)
+	mux.HandleFunc("POST /tasks/clean", s.handleClean)
 	mux.HandleFunc("POST /workspaces", s.handleNewWorkspace)
 	mux.HandleFunc("POST /agents", s.handleNewAgent)
 	mux.HandleFunc("POST /messages", s.handleSend)
@@ -125,6 +127,7 @@ type server struct {
 	cfg                    Config
 	store                  *store.Store
 	claudePoll, claudeWait time.Duration
+	mu                     sync.Mutex
 }
 
 func (s *server) handleNewTask(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +198,8 @@ func (s *server) handleNewWorkspace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	t, code, err := s.callerTask(ctx, req)
 	if err != nil {
 		http.Error(w, err.Error(), code)

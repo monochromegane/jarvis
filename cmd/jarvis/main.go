@@ -29,6 +29,7 @@ const usage = `usage:
   jarvis daemon [-- CLAUDE_ARG...]
   jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] [REQUEST]
   jarvis task ls
+  jarvis task clean [--force] [--done] [TASK...]
   jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
   jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
   jarvis agent send AGENT MESSAGE
@@ -62,6 +63,9 @@ func main() {
 		err = errUsage
 	}
 	if errors.Is(err, errUsage) {
+		if err != errUsage {
+			fmt.Fprintln(os.Stderr, "jarvis:", err)
+		}
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
@@ -82,6 +86,8 @@ func runTask(args []string) error {
 		return runTaskNew(args[1:])
 	case "ls":
 		return runTaskLs()
+	case "clean":
+		return runTaskClean(args[1:])
 	}
 	return errUsage
 }
@@ -188,8 +194,8 @@ func runUp() error {
 		return err
 	}
 	env := []string{"env", "JARVIS_HOME=" + h}
-	inboxClaude := []string{"claude", "--permission-mode", "dontAsk",
-		"--allowedTools", "Skill(jarvis-ask)", "Bash(jarvis task new:*)", "Bash(jarvis task ls)"}
+	inboxClaude := []string{"JARVIS_INBOX=1", "claude", "--permission-mode", "dontAsk",
+		"--allowedTools", "Skill(jarvis-ask)", "Bash(jarvis task new:*)", "Bash(jarvis task ls)", "Bash(jarvis task clean:*)"}
 	created, err := rex.New(ctx, label, inboxDir, append(env, inboxClaude...))
 	if err != nil {
 		return err
@@ -325,6 +331,44 @@ func runTaskLs() error {
 		}
 	}
 	return w.Flush()
+}
+
+func runTaskClean(args []string) error {
+	fs := flag.NewFlagSet("task clean", flag.ExitOnError)
+	force := fs.Bool("force", false, "discard uncommitted changes and commits on no remote")
+	done := fs.Bool("done", false, "clean every task in phase done")
+	fs.Parse(args)
+	if i := slices.IndexFunc(fs.Args(), func(a string) bool { return strings.HasPrefix(a, "-") }); i >= 0 {
+		return fmt.Errorf("%w: flags go before task IDs (%s)", errUsage, fs.Arg(i))
+	}
+	if fs.NArg() == 0 && !*done {
+		return errUsage
+	}
+	if *force && os.Getenv("JARVIS_INBOX") != "" {
+		return errors.New("--force is refused from the inbox; run the command in your own terminal")
+	}
+	rs, err := daemon.NewClient(home()).Clean(context.Background(), daemon.CleanRequest{Tasks: fs.Args(), Done: *done, Force: *force})
+	if err != nil {
+		return err
+	}
+	if len(rs) == 0 {
+		fmt.Println("no done task to clean")
+	}
+	notCleaned := 0
+	for _, r := range rs {
+		if r.Reason == "" {
+			fmt.Printf("%s %s\n", r.Task, r.Outcome)
+		} else {
+			fmt.Printf("%s %s: %s\n", r.Task, r.Outcome, r.Reason)
+		}
+		if r.Outcome == daemon.Refused || r.Outcome == daemon.Failed {
+			notCleaned++
+		}
+	}
+	if notCleaned > 0 {
+		return fmt.Errorf("%d of %d tasks not cleaned", notCleaned, len(rs))
+	}
+	return nil
 }
 
 func runHookBestEffort(args []string) {
