@@ -11,7 +11,10 @@
       "Bash(jarvis task ls)"
     ],
     "ask": [
-      "Bash(jarvis agent start:*)"
+      "Bash(jarvis agent start:*)",
+      "Bash(gh issue comment:*)",
+      "Bash(gh issue create:*)",
+      "Bash(gh issue edit:*)"
     ],
     "deny": [
       "Bash(git push:*)",
@@ -23,9 +26,6 @@
       "Bash(gh pr edit:*)",
       "Bash(gh pr close:*)",
       "Bash(gh pr ready:*)",
-      "Bash(gh issue create:*)",
-      "Bash(gh issue comment:*)",
-      "Bash(gh issue edit:*)",
       "Bash(gh issue close:*)",
       "Bash(gh api:*)"
     ]

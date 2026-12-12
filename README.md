@@ -12,7 +12,7 @@ jarvis runs Claude Code sessions for your work inside the Rex terminal. You hand
 
 A profile is a directory under `$JARVIS_HOME/profiles/` with Claude settings (`settings.json`) and an optional system prompt (`prompt.md`). `jarvis init` installs these defaults:
 
-- `main` designs and commits in worktrees. It cannot push or write to GitHub.
+- `main` designs and commits in worktrees. It cannot push or write to pull requests. It comments on, creates, or edits issues after you confirm.
 - `shepherd` takes over one worktree from `main`. It pushes after you confirm and follows the pull request until it merges.
 - `reviewer` reviews someone else's pull request. It posts a review or comment only after you confirm.
 
