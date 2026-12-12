@@ -70,29 +70,66 @@ func systemPrompt(home string, p profile.Profile) (string, error) {
 }
 
 func (s *server) writeLaunch(taskDir string, refs []task.Ref, l launch, prompt string) ([]string, error) {
-	settingsFile := agentSettingsFile(taskDir, l.agent.ID)
-	if err := writeJSON(settingsFile, l.settings); err != nil {
+	if err := writeJSON(agentSettingsFile(taskDir, l.agent.ID), l.settings); err != nil {
 		return nil, err
 	}
+	promptFile, err := writeSystemPrompt(taskDir, l.agent.ID, l.systemPrompt)
+	if err != nil {
+		return nil, err
+	}
+	conversation := []string{"--session-id", string(l.agent.ClaudeID)}
+	if l.agent.ForkedFrom != "" {
+		conversation = append([]string{"--resume", string(l.agent.ForkedFrom), "--fork-session"}, conversation...)
+	}
+	return s.claudeCmd(taskDir, refs, l.agent.ID, conversation, promptFile, prompt), nil
+}
+
+// resumeCmd rebuilds the system prompt of an agent started before agents had their own prompt file.
+func (s *server) resumeCmd(t task.Task, a task.Agent) ([]string, error) {
+	promptFile := agentPromptFile(t.Dir, a.ID)
+	if _, err := os.Stat(promptFile); errors.Is(err, os.ErrNotExist) {
+		p, err := profile.Load(ProfilesDir(s.cfg.Home), a.Profile)
+		if err != nil {
+			return nil, err
+		}
+		prompt, err := systemPrompt(s.cfg.Home, p)
+		if err != nil {
+			return nil, err
+		}
+		if promptFile, err = writeSystemPrompt(t.Dir, a.ID, prompt); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	return s.claudeCmd(t.Dir, t.Refs, a.ID, []string{"--resume", string(a.ClaudeID)}, promptFile, ""), nil
+}
+
+func writeSystemPrompt(taskDir string, id task.AgentID, prompt string) (string, error) {
+	if prompt == "" {
+		return "", nil
+	}
+	f := agentPromptFile(taskDir, id)
+	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+		return "", err
+	}
+	return f, os.WriteFile(f, []byte(prompt), 0o644)
+}
+
+func (s *server) claudeCmd(taskDir string, refs []task.Ref, id task.AgentID, conversation []string, promptFile, prompt string) []string {
 	cmd := append([]string{"claude"}, s.cfg.ClaudeArgs...)
 	for _, r := range refs {
 		cmd = append(cmd, "--add-dir", r.Source)
 	}
-	if l.agent.ForkedFrom != "" {
-		cmd = append(cmd, "--resume", string(l.agent.ForkedFrom), "--fork-session")
-	}
-	cmd = append(cmd, "--session-id", string(l.agent.ClaudeID), "--settings", settingsFile)
-	if l.systemPrompt != "" {
-		promptFile := agentPromptFile(taskDir, l.agent.ID)
-		if err := os.WriteFile(promptFile, []byte(l.systemPrompt), 0o644); err != nil {
-			return nil, err
-		}
+	cmd = append(cmd, conversation...)
+	cmd = append(cmd, "--settings", agentSettingsFile(taskDir, id))
+	if promptFile != "" {
 		cmd = append(cmd, "--append-system-prompt-file", promptFile)
 	}
 	if p := strings.TrimSpace(prompt); p != "" {
 		cmd = append(cmd, "--", p)
 	}
-	return cmd, nil
+	return cmd
 }
 
 func removeLaunch(taskDir string, id task.AgentID) error {

@@ -95,6 +95,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	s := &server{cfg: cfg, store: st, claudePoll: 200 * time.Millisecond, claudeWait: 30 * time.Second}
+	s.reopenLost(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { watch(ctx, st, cancel) })
 	wg.Go(func() { s.followPRs(ctx) })

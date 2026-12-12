@@ -42,6 +42,8 @@ jarvis up
 
 The hooks run `jarvis` from the `PATH` of the Rex server. Install it in a directory on that `PATH`.
 
+After a reboot, run `jarvis up` again. When jarvisd starts, it reopens each active task whose Rex session is gone, with the same windows, and resumes each agent's conversation. A task whose session you close while jarvisd runs is done and stays closed.
+
 ## Use
 
 Ask in the inbox. For example:

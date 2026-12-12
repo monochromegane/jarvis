@@ -252,6 +252,30 @@ func insertAgent(ctx context.Context, tx *sql.Tx, ws task.WorkspaceID, a task.Ag
 	return err
 }
 
+func (s *Store) Reopen(ctx context.Context, t task.Task) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		if err == nil {
+			_, err = tx.ExecContext(ctx, query, args...)
+		}
+	}
+	exec(`UPDATE tasks SET rex_session = ? WHERE id = ?`, t.RexSession, t.ID)
+	for _, w := range t.Workspaces {
+		exec(`UPDATE workspaces SET rex_window = ? WHERE id = ?`, w.RexWindow, w.ID)
+		for _, a := range w.Agents {
+			exec(`UPDATE agents SET rex_block = ? WHERE id = ?`, a.RexBlock, a.ID)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) FinishSession(ctx context.Context, session rex.SessionID, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET phase = ?, updated_at = ? WHERE rex_session = ? AND phase = ?`,
 		task.Done, sortableTime(now), session, task.Active)
