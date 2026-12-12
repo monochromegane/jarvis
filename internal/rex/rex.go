@@ -51,22 +51,27 @@ func parseNew(out []byte) (Created, error) {
 	return Created{Session: v.SessionID, Window: w.WindowID, Block: w.BlockIDs[0]}, nil
 }
 
-func NewWindow(ctx context.Context, session SessionID, label, cwd string) (WindowID, error) {
-	out, err := run(ctx, "window", "new", "-s", string(session), label, "--cwd", cwd, "--focus=false", "--json")
+func NewWindow(ctx context.Context, session SessionID, label, cwd string, cmd []string) (WindowID, BlockID, error) {
+	args := []string{"window", "new", "-s", string(session), label, "--cwd", cwd, "--focus=false", "--json"}
+	if len(cmd) > 0 {
+		args = append(append(args, "--"), cmd...)
+	}
+	out, err := run(ctx, args...)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	return parseNewWindow(out)
 }
 
-func parseNewWindow(out []byte) (WindowID, error) {
+func parseNewWindow(out []byte) (WindowID, BlockID, error) {
 	var v struct {
-		WindowID WindowID `json:"window_id"`
+		WindowID WindowID  `json:"window_id"`
+		BlockIDs []BlockID `json:"block_ids"`
 	}
-	if err := json.Unmarshal(out, &v); err != nil || v.WindowID == "" {
-		return "", fmt.Errorf("parse rex window new output %q: %v", out, err)
+	if err := json.Unmarshal(out, &v); err != nil || v.WindowID == "" || len(v.BlockIDs) != 1 || v.BlockIDs[0] == "" {
+		return "", "", fmt.Errorf("parse rex window new output %q: want one window and block: %v", out, err)
 	}
-	return v.WindowID, nil
+	return v.WindowID, v.BlockIDs[0], nil
 }
 
 func CloseWindow(ctx context.Context, session SessionID, window WindowID) error {

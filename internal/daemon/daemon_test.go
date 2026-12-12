@@ -433,7 +433,7 @@ func TestNewWorkspaceOpensWorktreeInCallersTask(t *testing.T) {
 	}
 }
 
-func TestNewWorkspaceOpensPullRequestWindowInTaskDir(t *testing.T) {
+func TestNewWorkspaceFollowsPullRequestInTaskDirWithNoWindowYet(t *testing.T) {
 	f := newWorktreeFixture(t, remoteHeadFromSymbolicRef, windowCreated)
 	w := f.post(NewWorkspaceRequest{CallerSession: "session:s", PR: "owner/beacon#12"})
 	if w.Code != http.StatusOK {
@@ -443,23 +443,19 @@ func TestNewWorkspaceOpensPullRequestWindowInTaskDir(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
 		t.Fatal(err)
 	}
-	want := task.Workspace{ID: got.ID, Dir: f.task.Dir, RexWindow: "window:new", PR: &task.PR{Repo: "owner/beacon", Number: 12}}
+	want := task.Workspace{ID: got.ID, Dir: f.task.Dir, PR: &task.PR{Repo: "owner/beacon", Number: 12}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("response = %+v, want %+v", got, want)
 	}
 	if wss := f.workspaces(t); len(wss) != 2 || !reflect.DeepEqual(wss[1], want) {
 		t.Errorf("recorded workspaces = %+v, want the task's own and %+v", wss, want)
 	}
-	assertCalls(t, f.rexLog, "window new -s session:s beacon#12 --cwd "+f.task.Dir+" --focus=false --json")
 	if b, _ := os.ReadFile(f.gitLog); len(b) > 0 {
 		t.Errorf("git calls for a pull request workspace:\n%s", b)
 	}
 
 	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#12"}); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), string(got.ID)) {
 		t.Errorf("same pull request again: status = %d, body %q; want %d naming %s", w.Code, w.Body, http.StatusConflict, got.ID)
-	}
-	if n := strings.Count(readFile(t, f.rexLog), "window new"); n != 1 {
-		t.Errorf("windows opened = %d, want 1", n)
 	}
 	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#13"}); w.Code != http.StatusOK {
 		t.Errorf("another pull request of the same repository: status = %d (%s)", w.Code, w.Body)
@@ -469,6 +465,9 @@ func TestNewWorkspaceOpensPullRequestWindowInTaskDir(t *testing.T) {
 	}
 	if w := f.post(NewWorkspaceRequest{Task: "t-active", PR: "owner/beacon#12"}); w.Code != http.StatusOK {
 		t.Errorf("same pull request after its workspace is done: status = %d (%s)", w.Code, w.Body)
+	}
+	if _, err := os.Stat(f.rexLog); err == nil {
+		t.Errorf("rex calls for pull request workspaces:\n%s", readFile(t, f.rexLog))
 	}
 }
 
@@ -629,6 +628,49 @@ func TestNewAgentDefaultsToCallersWorkspace(t *testing.T) {
 	}
 	if as := recorded.Workspaces[0].Agents; len(as) != 2 || as[1] != got || got.ForkedFrom != "" {
 		t.Errorf("w-main agents = %+v, want the caller and an unforked %+v", as, got)
+	}
+}
+
+func TestFirstAgentOpensWindowOfWorkspaceWithNone(t *testing.T) {
+	f := newAgentFixture(t, blockSplit)
+	pr := task.Workspace{ID: "w-pr", Dir: f.task.Dir, PR: &task.PR{Repo: "owner/beacon", Number: 12}}
+	if err := f.server.store.InsertWorkspace(t.Context(), f.task.ID, pr); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin(t, map[string]string{"rex": `printf '%s\n' "$@" > ` + f.argv + `
+echo "$*" >> ` + f.rexLog + `
+case "$1 $2" in
+"window new") ` + windowCreated + ` ;;
+split*) ` + blockSplit + ` ;;
+esac`})
+
+	reviewer, argv := f.started(t, NewAgentRequest{Workspace: "w-pr", Profile: "reviewer", Prompt: "/pr-explain 12"})
+	wantArgv := []string{"window", "new", "-s", "session:s", "beacon#12", "--cwd", f.task.Dir, "--focus=false", "--json", "--",
+		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/docs",
+		"--session-id", string(reviewer.ClaudeID), "--settings", f.settingsFile(reviewer),
+		"--append-system-prompt-file", filepath.Join(f.server.cfg.Home, "profiles", "reviewer", "prompt.md"),
+		"--", "/pr-explain 12"}
+	if !reflect.DeepEqual(argv, wantArgv) {
+		t.Errorf("rex argv = %q\nwant %q", argv, wantArgv)
+	}
+	if reviewer.RexBlock != "block:new" {
+		t.Errorf("agent block = %q, want the new window's block:new", reviewer.RexBlock)
+	}
+
+	second, argv := f.started(t, NewAgentRequest{Workspace: "w-pr", Profile: "reviewer"})
+	if want := []string{"split", "-s", "session:s", "-w", "window:new"}; !reflect.DeepEqual(argv[:len(want)], want) {
+		t.Errorf("second agent: rex argv = %q, want a split of window:new", argv)
+	}
+	if n := strings.Count(readFile(t, f.rexLog), "window new"); n != 1 {
+		t.Errorf("windows opened = %d, want 1", n)
+	}
+	got, err := f.server.store.Get(t.Context(), f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.RexWindow, pr.Agents = "window:new", []task.Agent{reviewer, second}
+	if !reflect.DeepEqual(got.Workspaces[2], pr) {
+		t.Errorf("recorded w-pr = %+v\nwant %+v", got.Workspaces[2], pr)
 	}
 }
 

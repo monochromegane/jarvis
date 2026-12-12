@@ -20,12 +20,12 @@ func TestParseSessions(t *testing.T) {
 }
 
 func TestParseNewWindow(t *testing.T) {
-	got, err := parseNewWindow([]byte(`{"window_id":"window:w","block_ids":["block:b"],"revision":2}`))
-	if err != nil || got != "window:w" {
-		t.Fatalf("got %q, %v; want window:w", got, err)
+	w, b, err := parseNewWindow([]byte(`{"window_id":"window:w","block_ids":["block:b"],"revision":2}`))
+	if err != nil || w != "window:w" || b != "block:b" {
+		t.Fatalf("got %q, %q, %v; want window:w, block:b", w, b, err)
 	}
-	for _, out := range []string{`not json`, `{"block_ids":["block:b"]}`} {
-		if _, err := parseNewWindow([]byte(out)); err == nil {
+	for _, out := range []string{`not json`, `{"block_ids":["block:b"]}`, `{"window_id":"window:w","block_ids":[]}`} {
+		if _, _, err := parseNewWindow([]byte(out)); err == nil {
 			t.Errorf("parseNewWindow(%s): want error", out)
 		}
 	}

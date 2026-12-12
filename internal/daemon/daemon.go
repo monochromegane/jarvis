@@ -275,7 +275,7 @@ func (s *server) newWorktree(ctx context.Context, t task.Task, wt task.Worktree)
 		return task.Workspace{}, err
 	}
 	ws := task.Workspace{ID: task.NewWorkspaceID(), Dir: dir, Worktree: &wt}
-	if ws.RexWindow, err = rex.NewWindow(ctx, t.RexSession, windowName(t, ws), dir); err != nil {
+	if ws.RexWindow, _, err = rex.NewWindow(ctx, t.RexSession, windowName(t, ws), dir, nil); err != nil {
 		return task.Workspace{}, errors.Join(err, git.RemoveWorktree(ctx, wt.Source, dir, wt.Branch))
 	}
 	if err := s.store.InsertWorkspace(ctx, t.ID, ws); err != nil {
@@ -297,13 +297,7 @@ func (s *server) newPRWorkspace(ctx context.Context, t task.Task, pr task.PR) (t
 		}
 	}
 	ws := task.Workspace{ID: task.NewWorkspaceID(), Dir: t.Dir, PR: &pr}
-	if ws.RexWindow, err = rex.NewWindow(ctx, t.RexSession, windowName(t, ws), t.Dir); err != nil {
-		return task.Workspace{}, err
-	}
-	if err := s.store.InsertWorkspace(ctx, t.ID, ws); err != nil {
-		return task.Workspace{}, errors.Join(err, rex.CloseWindow(ctx, t.RexSession, ws.RexWindow))
-	}
-	return ws, nil
+	return ws, s.store.InsertWorkspace(ctx, t.ID, ws)
 }
 
 func windowName(t task.Task, ws task.Workspace) string {
@@ -328,6 +322,8 @@ func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	ts, err := s.store.Active(ctx)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -371,16 +367,30 @@ func (s *server) newAgent(ctx context.Context, t task.Task, ws task.Workspace, l
 		return task.Agent{}, err
 	}
 	settingsFile := agentSettingsFile(t.Dir, l.agent.ID)
-	block, err := rex.SplitWindow(ctx, t.RexSession, ws.RexWindow, ws.Dir, cmd)
+	a := l.agent
+	window, block, err := runAgent(ctx, t, ws, cmd)
 	if err != nil {
 		return task.Agent{}, errors.Join(err, os.Remove(settingsFile))
 	}
-	a := l.agent
 	a.RexBlock = block
-	if err := s.store.InsertAgent(ctx, ws.ID, a); err != nil {
-		return task.Agent{}, errors.Join(err, rex.CloseBlock(ctx, t.RexSession, block), os.Remove(settingsFile))
+	if err := s.store.InsertAgent(ctx, ws.ID, window, a); err != nil {
+		var undo error
+		if ws.RexWindow == "" {
+			undo = rex.CloseWindow(ctx, t.RexSession, window)
+		} else {
+			undo = rex.CloseBlock(ctx, t.RexSession, block)
+		}
+		return task.Agent{}, errors.Join(err, undo, os.Remove(settingsFile))
 	}
 	return a, nil
+}
+
+func runAgent(ctx context.Context, t task.Task, ws task.Workspace, cmd []string) (rex.WindowID, rex.BlockID, error) {
+	if ws.RexWindow == "" {
+		return rex.NewWindow(ctx, t.RexSession, windowName(t, ws), ws.Dir, cmd)
+	}
+	block, err := rex.SplitWindow(ctx, t.RexSession, ws.RexWindow, ws.Dir, cmd)
+	return ws.RexWindow, block, err
 }
 
 func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {

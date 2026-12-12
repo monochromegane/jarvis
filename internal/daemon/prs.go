@@ -146,6 +146,9 @@ func (s *server) applyPR(ctx context.Context, t task.Task, ws task.Workspace, pr
 			log.Printf("finish workspace %s: %v", ws.ID, err)
 			return
 		}
+		if ws.RexWindow == "" {
+			return
+		}
 		if err := rex.CloseWindow(ctx, t.RexSession, ws.RexWindow); err != nil {
 			log.Printf("close the window of workspace %s: %v", ws.ID, err)
 		}

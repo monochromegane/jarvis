@@ -289,6 +289,20 @@ func TestPollPRsClosesMergedReviewWorkspace(t *testing.T) {
 	}
 }
 
+func TestPollPRsFinishesMergedReviewWorkspaceThatNeverOpenedAWindow(t *testing.T) {
+	ws := reviewWorkspace()
+	ws.RexWindow, ws.Agents = "", nil
+	f := newPRFixture(t, ws)
+	f.setReply(t, 4999, map[string]any{"p0": pullRequest(github.Snapshot{State: github.Merged, Author: "bob", Head: "h1"})})
+	f.poll(t)
+	if ws := f.workspace(t, "w-pr"); !ws.Done {
+		t.Errorf("workspace = %+v, want done", ws)
+	}
+	if b, _ := os.ReadFile(f.rexLog); len(b) > 0 {
+		t.Errorf("rex calls for a workspace with no window:\n%s", b)
+	}
+}
+
 func TestPollPRsTellsWorktreeAgentItsPullRequestMergedThenFinishes(t *testing.T) {
 	pr := task.PR{Repo: "owner/beacon", Number: 12}
 	f := newPRFixture(t, worktreeWorkspace(&pr))

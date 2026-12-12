@@ -230,12 +230,16 @@ func (s *Store) SetSeen(ctx context.Context, ws task.WorkspaceID, seen github.Sn
 	return err
 }
 
-func (s *Store) InsertAgent(ctx context.Context, ws task.WorkspaceID, a task.Agent) error {
+// InsertAgent also records window as the workspace's, since the first agent of a workspace with no window opens one.
+func (s *Store) InsertAgent(ctx context.Context, ws task.WorkspaceID, window rex.WindowID, a task.Agent) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE workspaces SET rex_window = ? WHERE id = ?`, window, ws); err != nil {
+		return err
+	}
 	if err := insertAgent(ctx, tx, ws, a); err != nil {
 		return err
 	}
