@@ -31,7 +31,7 @@ new)
 	echo session:$n >> ` + live + `
 	echo '{"session_id":"session:'$n'","initial_windows":[{"window_id":"window:'$n'","block_ids":["block:'$n'"]}]}' ;;
 window)
-	[ "$5" = doomed ] && { echo boom >&2; exit 1; }
+	[ "$5" = doomed:b ] && { echo boom >&2; exit 1; }
 	echo '{"window_id":"window:'$n'","block_ids":["block:'$n'"]}' ;;
 split) echo '{"block_ids":["block:'$n'"]}' ;;
 esac`})
@@ -122,13 +122,13 @@ func TestReopenLostRestoresEachActiveTaskWhoseSessionIsGone(t *testing.T) {
 	want := []string{
 		"ls --json",
 		"new doomed --window doomed --cwd " + doomedDir + " --json -- " + doomedClaude,
-		"window new -s session:2 doomed --cwd " + filepath.Join(doomedDir, "doomed") + " --focus=false --json",
+		"window new -s session:2 doomed:b --cwd " + filepath.Join(doomedDir, "doomed") + " --focus=false --json",
 		"kill session:2",
 		"new fix --window fix --cwd " + dir + " --json -- " + claude + "claude-main " + files("main"),
 		"split -s session:5 -w window:5 --cwd " + dir + " --focus=false --json -- " + claude + "claude-fork " + files("fork"),
-		"window new -s session:5 beacon --cwd " + filepath.Join(dir, "beacon") + " --focus=false --json",
+		"window new -s session:5 beacon:fix-it --cwd " + filepath.Join(dir, "beacon") + " --focus=false --json",
 		"split -s session:5 -w window:7 --cwd " + filepath.Join(dir, "beacon") + " --focus=false --json -- " + claude + "claude-shepherd " + files("shepherd"),
-		"window new -s session:5 other --cwd " + filepath.Join(dir, "other") + " --focus=false --json",
+		"window new -s session:5 other:fix-it --cwd " + filepath.Join(dir, "other") + " --focus=false --json",
 		"window new -s session:5 beacon#12 --cwd " + dir + " --focus=false --json -- " + strings.Replace(claude, "--resume", "--session-id", 1) + "claude-reviewer " + files("reviewer"),
 	}
 	if got := strings.Split(strings.TrimSuffix(readFile(t, rexLog), "\n"), "\n"); !reflect.DeepEqual(got, want) {

@@ -50,9 +50,9 @@ CREATE TABLE workspaces (
   done       INTEGER NOT NULL DEFAULT 0,
   seen       TEXT,
   CHECK ((repo IS NULL) = (source IS NULL) AND (repo IS NULL) = (branch IS NULL)),
-  CHECK ((pr_repo IS NULL) = (pr_number IS NULL)),
-  UNIQUE (task_id, repo)
+  CHECK ((pr_repo IS NULL) = (pr_number IS NULL))
 );
+CREATE UNIQUE INDEX workspaces_worktree_dir ON workspaces(dir) WHERE repo IS NOT NULL;
 CREATE UNIQUE INDEX workspaces_active_pr ON workspaces(pr_repo, pr_number) WHERE done = 0;
 CREATE TABLE agents (
   id           TEXT PRIMARY KEY,
@@ -66,7 +66,7 @@ CREATE TABLE agents (
 
 var (
 	ErrNotFound      = errors.New("task not found")
-	ErrWorktreeTaken = errors.New("task already has a worktree of this repository")
+	ErrWorktreeTaken = errors.New("another workspace has a worktree in this directory")
 	ErrPRTaken       = errors.New("pull request already belongs to a workspace")
 )
 

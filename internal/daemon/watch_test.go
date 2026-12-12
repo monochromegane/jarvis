@@ -111,9 +111,9 @@ func TestStatusEventRenamesWindowOfAgentsWorkspace(t *testing.T) {
 	}
 	b, _ := os.ReadFile(rexLog)
 	want := []string{
-		"window rename -s session:s window:beacon ⏸ beacon",
+		"window rename -s session:s window:beacon ⏸ beacon:fix-it",
 		"window rename -s session:s window:main fix it",
-		"window rename -s session:s window:beacon beacon",
+		"window rename -s session:s window:beacon beacon:fix-it",
 	}
 	if got := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"); !reflect.DeepEqual(got, want) {
 		t.Errorf("rex calls = %q\nwant %q", got, want)

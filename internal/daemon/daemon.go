@@ -221,10 +221,11 @@ func (s *server) handleNewWorkspace(w http.ResponseWriter, r *http.Request) {
 	if req.PR != "" {
 		ws, err = s.newPRWorkspace(ctx, t, pr)
 	} else {
+		dir := worktreeDir(t, repo, req.Branch)
 		if i := slices.IndexFunc(t.Workspaces, func(ws task.Workspace) bool {
-			return ws.Worktree != nil && ws.Worktree.Repo.Name() == repo.Name()
+			return ws.Worktree != nil && ws.Dir == dir
 		}); i >= 0 {
-			http.Error(w, fmt.Sprintf("task %s already has a worktree of %s at %s", t.ID, t.Workspaces[i].Worktree.Repo, t.Workspaces[i].Dir), http.StatusConflict)
+			http.Error(w, fmt.Sprintf("workspace %s already has a worktree of %s at %s", t.Workspaces[i].ID, t.Workspaces[i].Worktree.Repo, dir), http.StatusConflict)
 			return
 		}
 		var source string
@@ -232,7 +233,7 @@ func (s *server) handleNewWorkspace(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		ws, err = s.newWorktree(ctx, t, task.Worktree{Repo: repo, Source: source, Branch: req.Branch})
+		ws, err = s.newWorktree(ctx, t, dir, task.Worktree{Repo: repo, Source: source, Branch: req.Branch})
 	}
 	if errors.Is(err, store.ErrWorktreeTaken) || errors.Is(err, store.ErrPRTaken) {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -263,7 +264,11 @@ func (s *server) callerTask(ctx context.Context, req NewWorkspaceRequest) (task.
 	return t, http.StatusInternalServerError, err
 }
 
-func (s *server) newWorktree(ctx context.Context, t task.Task, wt task.Worktree) (task.Workspace, error) {
+func worktreeDir(t task.Task, repo task.Repo, branch string) string {
+	return filepath.Join(t.Dir, repo.Name()+"-"+strings.ReplaceAll(branch, "/", "-"))
+}
+
+func (s *server) newWorktree(ctx context.Context, t task.Task, dir string, wt task.Worktree) (task.Workspace, error) {
 	if err := git.Fetch(ctx, wt.Source); err != nil {
 		return task.Workspace{}, err
 	}
@@ -271,7 +276,6 @@ func (s *server) newWorktree(ctx context.Context, t task.Task, wt task.Worktree)
 	if err != nil {
 		return task.Workspace{}, err
 	}
-	dir := filepath.Join(t.Dir, wt.Repo.Name())
 	if err := git.AddWorktree(ctx, wt.Source, dir, wt.Branch, base); err != nil {
 		return task.Workspace{}, err
 	}
@@ -306,7 +310,7 @@ func windowName(t task.Task, ws task.Workspace) string {
 	case ws.PR != nil:
 		return fmt.Sprintf("%s#%d", ws.PR.Repo.Name(), ws.PR.Number)
 	case ws.Worktree != nil:
-		return ws.Worktree.Repo.Name()
+		return ws.Worktree.Repo.Name() + ":" + ws.Worktree.Branch
 	}
 	return t.Title
 }

@@ -410,7 +410,7 @@ func TestNewWorkspaceOpensWorktreeInCallersTask(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(f.task.Dir, "beacon")
+	dir := filepath.Join(f.task.Dir, "beacon-fix-it")
 	want := task.Workspace{ID: got.ID, Dir: dir, RexWindow: "window:new",
 		Worktree: &task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "fix-it"}}
 	if !strings.HasPrefix(string(got.ID), "w-") || !reflect.DeepEqual(got, want) {
@@ -422,15 +422,22 @@ func TestNewWorkspaceOpensWorktreeInCallersTask(t *testing.T) {
 	assertCalls(t, f.gitLog,
 		"-C /src/owner/beacon fetch origin",
 		"-C /src/owner/beacon worktree add --no-track -b fix-it "+dir+" origin/main")
-	assertCalls(t, f.rexLog, "window new -s session:s beacon --cwd "+dir+" --focus=false --json")
+	assertCalls(t, f.rexLog, "window new -s session:s beacon:fix-it --cwd "+dir+" --focus=false --json")
 
-	for _, repo := range []string{"owner/beacon", "other/beacon"} {
-		if w := f.post(NewWorkspaceRequest{Task: "t-active", Repo: repo, Branch: "fix-more"}); w.Code != http.StatusConflict {
-			t.Errorf("second worktree named beacon (%s): status = %d, want %d (%s)", repo, w.Code, http.StatusConflict, w.Body)
+	if w := f.post(NewWorkspaceRequest{Task: "t-active", Repo: "owner/beacon", Branch: "fix/more"}); w.Code != http.StatusOK {
+		t.Errorf("second worktree of owner/beacon: status = %d, want %d (%s)", w.Code, http.StatusOK, w.Body)
+	}
+	assertCalls(t, f.gitLog, "-C /src/owner/beacon worktree add --no-track -b fix/more "+filepath.Join(f.task.Dir, "beacon-fix-more")+" origin/main")
+	for _, req := range []NewWorkspaceRequest{
+		{Task: "t-active", Repo: "other/beacon", Branch: "fix-it"},
+		{Task: "t-active", Repo: "owner/beacon", Branch: "fix-more"},
+	} {
+		if w := f.post(req); w.Code != http.StatusConflict {
+			t.Errorf("worktree in a taken directory (%s %s): status = %d, want %d (%s)", req.Repo, req.Branch, w.Code, http.StatusConflict, w.Body)
 		}
 	}
-	if wss := f.workspaces(t); len(wss) != 2 {
-		t.Errorf("after a rejected second worktree, workspaces = %+v", wss)
+	if wss := f.workspaces(t); len(wss) != 3 {
+		t.Errorf("after rejected worktrees, workspaces = %+v", wss)
 	}
 }
 
@@ -477,7 +484,7 @@ func TestNewWorkspaceBranchesFromRemoteHeadWhenOriginHEADIsUnset(t *testing.T) {
 	if w := f.post(NewWorkspaceRequest{Task: "t-active", Repo: "owner/beacon", Branch: "fix-it"}); w.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", w.Code, w.Body)
 	}
-	assertCalls(t, f.gitLog, "-C /src/owner/beacon worktree add --no-track -b fix-it "+filepath.Join(f.task.Dir, "beacon")+" origin/trunk")
+	assertCalls(t, f.gitLog, "-C /src/owner/beacon worktree add --no-track -b fix-it "+filepath.Join(f.task.Dir, "beacon-fix-it")+" origin/trunk")
 }
 
 func TestNewWorkspaceRemovesWorktreeWhenRexFails(t *testing.T) {
@@ -486,7 +493,7 @@ func TestNewWorkspaceRemovesWorktreeWhenRexFails(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want %d (%s)", w.Code, http.StatusInternalServerError, w.Body)
 	}
-	dir := filepath.Join(f.task.Dir, "beacon")
+	dir := filepath.Join(f.task.Dir, "beacon-fix-it")
 	assertCalls(t, f.gitLog,
 		"-C /src/owner/beacon worktree add --no-track -b fix-it "+dir+" origin/main",
 		"-C /src/owner/beacon worktree remove --force "+dir,

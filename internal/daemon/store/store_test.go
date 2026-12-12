@@ -312,7 +312,7 @@ func TestFinishSessionEndsOnlyItsActiveTasks(t *testing.T) {
 	}
 }
 
-func TestInsertWorkspaceKeepsOneWorktreePerRepoPerTask(t *testing.T) {
+func TestInsertWorkspaceKeepsOneWorktreePerDirectory(t *testing.T) {
 	s, _ := openTemp(t)
 	a, b := started(newTask("t-a"), "a"), started(newTask("t-b"), "b")
 	b.CreatedAt = a.CreatedAt.Add(time.Second)
@@ -333,15 +333,16 @@ func TestInsertWorkspaceKeepsOneWorktreePerRepoPerTask(t *testing.T) {
 	a.Workspaces = append(a.Workspaces, wt, shell)
 
 	again := task.Worktree{Repo: "owner/beacon", Source: "/src/owner/beacon", Branch: "other"}
-	err := s.InsertWorkspace(ctx, a.ID, task.Workspace{ID: "w-again", Dir: "/elsewhere", RexWindow: "window:again", Worktree: &again,
-		Agents: []task.Agent{{ID: "a-again", ClaudeID: "claude-again", RexBlock: "block:again"}}})
+	err := s.InsertWorkspace(ctx, b.ID, task.Workspace{ID: "w-clash", Dir: wt.Dir, RexWindow: "window:clash", Worktree: &again,
+		Agents: []task.Agent{{ID: "a-clash", ClaudeID: "claude-clash", RexBlock: "block:clash"}}})
 	if !errors.Is(err, store.ErrWorktreeTaken) {
-		t.Errorf("second worktree of a repo in one task: err = %v, want ErrWorktreeTaken", err)
+		t.Errorf("second worktree in one directory: err = %v, want ErrWorktreeTaken", err)
 	}
-	if err := s.InsertWorkspace(ctx, b.ID, task.Workspace{ID: "w-again", Dir: "/elsewhere", RexWindow: "window:again", Worktree: &again}); err != nil {
-		t.Errorf("same repo in another task: %v", err)
+	second := task.Workspace{ID: "w-again", Dir: filepath.Join(a.Dir, "beacon-other"), RexWindow: "window:again", Worktree: &again}
+	if err := s.InsertWorkspace(ctx, a.ID, second); err != nil {
+		t.Errorf("second worktree of a repo in one task: %v", err)
 	}
-	b.Workspaces = append(b.Workspaces, task.Workspace{ID: "w-again", Dir: "/elsewhere", RexWindow: "window:again", Worktree: &again})
+	a.Workspaces = append(a.Workspaces, second)
 
 	list, err := s.List(ctx)
 	if err != nil {
