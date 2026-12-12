@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/monochromegane/jarvis/internal/claude"
 	"github.com/monochromegane/jarvis/internal/profile"
 	"github.com/monochromegane/jarvis/internal/task"
 )
@@ -102,7 +103,13 @@ func (s *server) resumeCmd(t task.Task, a task.Agent) ([]string, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return s.claudeCmd(t.Dir, t.Refs, a.ID, []string{"--resume", string(a.ClaudeID)}, promptFile, ""), nil
+	conversation := []string{"--resume", string(a.ClaudeID)}
+	if saved, err := claude.HasConversation(string(a.ClaudeID)); err != nil {
+		return nil, err
+	} else if !saved {
+		conversation = []string{"--session-id", string(a.ClaudeID)}
+	}
+	return s.claudeCmd(t.Dir, t.Refs, a.ID, conversation, promptFile, ""), nil
 }
 
 func writeSystemPrompt(taskDir string, id task.AgentID, prompt string) (string, error) {

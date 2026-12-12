@@ -19,6 +19,28 @@ func configPath() (string, error) {
 	return filepath.Join(h, ".claude.json"), nil
 }
 
+func projectsDir() (string, error) {
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return filepath.Join(d, "projects"), nil
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, ".claude", "projects"), nil
+}
+
+// HasConversation reports whether Claude saved the conversation of session id.
+// Claude saves one only after its first message, and --resume exits on an id it never saved.
+func HasConversation(id string) (bool, error) {
+	dir, err := projectsDir()
+	if err != nil {
+		return false, err
+	}
+	m, err := filepath.Glob(filepath.Join(dir, "*", id+".jsonl"))
+	return len(m) > 0, err
+}
+
 // Claude keys folder trust by realpath, and trusting a folder covers its descendants.
 func Trusted(dir string) (bool, error) {
 	real, err := filepath.EvalSymlinks(dir)

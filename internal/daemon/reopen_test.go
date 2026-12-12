@@ -97,6 +97,19 @@ func TestReopenLostRestoresEachActiveTaskWhoseSessionIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The reviewer never got a message, so Claude saved no conversation for it to resume.
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	for _, id := range []string{"doomed", "main", "fork", "shepherd"} {
+		f := filepath.Join(claudeDir, "projects", "-tasks-"+id, "claude-"+id+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	s.reopenLost(t.Context())
 
 	files := func(id string) string {
@@ -116,7 +129,7 @@ func TestReopenLostRestoresEachActiveTaskWhoseSessionIsGone(t *testing.T) {
 		"window new -s session:5 beacon --cwd " + filepath.Join(dir, "beacon") + " --focus=false --json",
 		"split -s session:5 -w window:7 --cwd " + filepath.Join(dir, "beacon") + " --focus=false --json -- " + claude + "claude-shepherd " + files("shepherd"),
 		"window new -s session:5 other --cwd " + filepath.Join(dir, "other") + " --focus=false --json",
-		"window new -s session:5 beacon#12 --cwd " + dir + " --focus=false --json -- " + claude + "claude-reviewer " + files("reviewer"),
+		"window new -s session:5 beacon#12 --cwd " + dir + " --focus=false --json -- " + strings.Replace(claude, "--resume", "--session-id", 1) + "claude-reviewer " + files("reviewer"),
 	}
 	if got := strings.Split(strings.TrimSuffix(readFile(t, rexLog), "\n"), "\n"); !reflect.DeepEqual(got, want) {
 		t.Errorf("rex calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
