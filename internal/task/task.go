@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,18 +73,45 @@ func (p *Phase) UnmarshalText(b []byte) (err error) {
 	return err
 }
 
+// Repo is [HOST/]OWNER/REPO. A repository on github.com leaves the host out, so each repository has one form.
 type Repo string
 
+const defaultHost = "github.com"
+
 func ParseRepo(s string) (Repo, error) {
-	owner, name, ok := strings.Cut(s, "/")
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", fmt.Errorf("invalid repository %q: want owner/repo", s)
+	parts := strings.Split(s, "/")
+	if len(parts) < 2 || len(parts) > 3 || slices.Contains(parts, "") {
+		return "", fmt.Errorf("invalid repository %q: want [host/]owner/repo", s)
 	}
-	return Repo(s), nil
+	if len(parts) == 3 {
+		parts[0] = strings.ToLower(parts[0])
+		if parts[0] == defaultHost {
+			parts = parts[1:]
+		}
+	}
+	return Repo(strings.Join(parts, "/")), nil
+}
+
+func (r Repo) parts() (host, owner, name string) {
+	parts := strings.Split(string(r), "/")
+	if len(parts) == 2 {
+		return defaultHost, parts[0], parts[1]
+	}
+	return parts[0], parts[1], parts[2]
+}
+
+func (r Repo) Host() string {
+	host, _, _ := r.parts()
+	return host
+}
+
+func (r Repo) Owner() string {
+	_, owner, _ := r.parts()
+	return owner
 }
 
 func (r Repo) Name() string {
-	_, name, _ := strings.Cut(string(r), "/")
+	_, _, name := r.parts()
 	return name
 }
 
@@ -145,7 +173,7 @@ type PR struct {
 func ParsePR(s string) (PR, error) {
 	repo, num, ok := strings.Cut(s, "#")
 	if !ok {
-		return PR{}, fmt.Errorf("invalid pull request %q: want owner/repo#number", s)
+		return PR{}, fmt.Errorf("invalid pull request %q: want [host/]owner/repo#number", s)
 	}
 	r, err := ParseRepo(repo)
 	if err != nil {
@@ -153,7 +181,7 @@ func ParsePR(s string) (PR, error) {
 	}
 	n, err := strconv.Atoi(num)
 	if err != nil || n <= 0 {
-		return PR{}, fmt.Errorf("invalid pull request %q: want owner/repo#number", s)
+		return PR{}, fmt.Errorf("invalid pull request %q: want [host/]owner/repo#number", s)
 	}
 	return PR{Repo: r, Number: n}, nil
 }

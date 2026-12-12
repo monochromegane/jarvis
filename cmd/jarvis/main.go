@@ -28,11 +28,11 @@ const usage = `usage:
   jarvis init
   jarvis up
   jarvis daemon [--pr-interval DURATION] [-- CLAUDE_ARG...]
-  jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] [REQUEST]
+  jarvis task new [--title T] [--kind dev|review|research] [--ref [HOST/]OWNER/REPO]... [--profile P] [REQUEST]
   jarvis task ls
   jarvis task clean [--force] [--done] [TASK...]
-  jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
-  jarvis ws new [--task T] --pr OWNER/REPO#NUMBER
+  jarvis ws new [--task T] --worktree [HOST/]OWNER/REPO --branch NAME
+  jarvis ws new [--task T] --pr [HOST/]OWNER/REPO#NUMBER
   jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
   jarvis agent send AGENT MESSAGE
   jarvis hook [--title T] working|blocked [question|permission]`
@@ -237,7 +237,7 @@ func runTaskNew(args []string) error {
 	title := fs.String("title", "", "task title (default: the request's first line; required with no request)")
 	kind := fs.String("kind", string(task.Research), "dev, review, or research")
 	var refs []string
-	fs.Func("ref", "owner/repo the task reads, found with ghq; repeatable", func(r string) error {
+	fs.Func("ref", "[host/]owner/repo the task reads, found with ghq; repeatable", func(r string) error {
 		refs = append(refs, r)
 		return nil
 	})
@@ -256,9 +256,9 @@ func runTaskNew(args []string) error {
 func runWsNew(args []string) error {
 	fs := flag.NewFlagSet("ws new", flag.ExitOnError)
 	taskID := fs.String("task", "", "task to add the workspace to (default: the task whose Rex session runs this)")
-	repo := fs.String("worktree", "", "owner/repo to check out in a new git worktree, found with ghq")
+	repo := fs.String("worktree", "", "[host/]owner/repo to check out in a new git worktree, found with ghq")
 	branch := fs.String("branch", "", "branch to create for the worktree from the default branch of origin")
-	pr := fs.String("pr", "", "owner/repo#number of a pull request to follow, in the task's directory without a worktree")
+	pr := fs.String("pr", "", "[host/]owner/repo#number of a pull request to follow, in the task's directory without a worktree")
 	fs.Parse(args)
 	if *pr == "" && (*repo == "" || *branch == "") || fs.NArg() > 0 {
 		return errUsage

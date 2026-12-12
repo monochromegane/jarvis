@@ -69,7 +69,7 @@ func assertNoTask(t *testing.T, s *server) {
 }
 
 func TestNewTaskRejectsBadRefs(t *testing.T) {
-	fakeBin(t, map[string]string{"ghq": `[ "$4" = owner/cloned ] && echo /src/owner/cloned; exit 0`})
+	fakeBin(t, map[string]string{"ghq": `[ "$4" = github.com/owner/cloned ] && echo /src/owner/cloned; exit 0`})
 	for name, refs := range map[string][]string{
 		"not owner/repo": {"repo"},
 		"too deep":       {"host/owner/repo"},
@@ -92,7 +92,7 @@ const rexNewCreated = `echo '{"session_id":"session:s","initial_windows":[{"wind
 func TestNewTaskLaunchesClaudeWithProfile(t *testing.T) {
 	argv := filepath.Join(t.TempDir(), "argv")
 	fakeBin(t, map[string]string{
-		"ghq": `[ "$4" = owner/cloned ] && echo /src/owner/cloned; exit 0`,
+		"ghq": `[ "$4" = github.com/owner/cloned ] && echo /src/owner/cloned; exit 0`,
 		"rex": `printf '%s\n' "$@" > ` + argv + `
 ` + rexNewCreated,
 	})
@@ -306,7 +306,7 @@ func newWorktreeFixture(t *testing.T, remoteHead, windowNew string) worktreeFixt
 	logs := t.TempDir()
 	f := worktreeFixture{gitLog: filepath.Join(logs, "git"), rexLog: filepath.Join(logs, "rex")}
 	fakeBin(t, map[string]string{
-		"ghq": `[ "$4" = owner/beacon ] && echo /src/owner/beacon; exit 0`,
+		"ghq": `[ "$4" = github.com/owner/beacon ] && echo /src/owner/beacon; exit 0`,
 		"git": `echo "$*" >> ` + f.gitLog + `
 [ "$1" = check-ref-format ] && exec ` + realGit + ` "$@"
 ` + remoteHead + `

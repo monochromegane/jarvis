@@ -12,7 +12,7 @@ import (
 
 func Find(ctx context.Context, repo task.Repo) (string, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ghq", "list", "--full-path", "--exact", string(repo))
+	cmd := exec.CommandContext(ctx, "ghq", "list", "--full-path", "--exact", repo.Host()+"/"+repo.Owner()+"/"+repo.Name())
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("ghq list: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))

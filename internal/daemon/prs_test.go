@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +17,10 @@ import (
 )
 
 type prFixture struct {
-	server               *server
-	task                 task.Task
-	ghLog, rexLog, reply string
-	status, sent         string
+	server             *server
+	task               task.Task
+	ghLog, rexLog, dir string
+	status, sent       string
 }
 
 func newPRFixture(t *testing.T, wss ...task.Workspace) prFixture {
@@ -29,11 +30,11 @@ func newPRFixture(t *testing.T, wss ...task.Workspace) prFixture {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	f := prFixture{ghLog: filepath.Join(dir, "gh"), rexLog: filepath.Join(dir, "rex"), reply: filepath.Join(dir, "reply"),
+	f := prFixture{ghLog: filepath.Join(dir, "gh"), rexLog: filepath.Join(dir, "rex"), dir: dir,
 		status: filepath.Join(dir, "status"), sent: filepath.Join(dir, "sent")}
 	fakeBin(t, map[string]string{
 		"gh": `echo "$*" >> ` + f.ghLog + `
-exec ` + realCat + ` ` + f.reply,
+exec ` + realCat + ` ` + filepath.Join(dir, "reply-") + `"$4"`,
 		"rex": `echo "$*" >> ` + f.rexLog + `
 case "$1 $2" in
 "block call") exec ` + realCat + ` ` + f.status + ` ;;
@@ -97,8 +98,13 @@ func prNode(number int, s github.Snapshot) map[string]any {
 
 func (f prFixture) setReply(t *testing.T, remaining int, aliases map[string]any) {
 	t.Helper()
-	data := map[string]any{"viewer": map[string]any{"login": "me"},
-		"rateLimit": map[string]any{"limit": 5000, "remaining": remaining, "resetAt": "2026-12-06T10:00:00Z"}}
+	f.setHostReply(t, "github.com", "me", remaining, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), aliases)
+}
+
+func (f prFixture) setHostReply(t *testing.T, host, viewer string, remaining int, resetAt time.Time, aliases map[string]any) {
+	t.Helper()
+	data := map[string]any{"viewer": map[string]any{"login": viewer},
+		"rateLimit": map[string]any{"limit": 5000, "remaining": remaining, "resetAt": resetAt}}
 	for k, v := range aliases {
 		data[k] = v
 	}
@@ -106,7 +112,7 @@ func (f prFixture) setReply(t *testing.T, remaining int, aliases map[string]any)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(f.reply, b, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(f.dir, "reply-"+host), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -315,5 +321,74 @@ func TestPollPRsPausesUntilRateLimitResets(t *testing.T) {
 	f.setReply(t, 500, map[string]any{"p0": pullRequest(github.Snapshot{State: github.Open, Author: "bob", Head: "h1"})})
 	if got := f.poll(t); !got.IsZero() {
 		t.Errorf("resume = %v with a tenth of the limit left, want no pause", got)
+	}
+}
+
+func ghesWorkspace() task.Workspace {
+	return task.Workspace{ID: "w-ghes", Dir: "/tasks/t-dev", RexWindow: "window:ghes", PR: &task.PR{Repo: "ghes.example.com/owner/beacon", Number: 12},
+		Agents: []task.Agent{{ID: "a-ghes", ClaudeID: "claude-ghes", RexBlock: "block:ghes", Profile: "reviewer"}}}
+}
+
+func TestPollPRsFetchesEachHostAndJudgesChangesByItsViewer(t *testing.T) {
+	f := newPRFixture(t, reviewWorkspace(), ghesWorkspace())
+	bobs := github.Snapshot{State: github.Open, Author: "bob", Head: "h1", Checks: "PENDING"}
+	mine := github.Snapshot{State: github.Open, Author: "me-at-work", Head: "h1", Checks: "PENDING"}
+	for ws, s := range map[task.WorkspaceID]github.Snapshot{"w-pr": bobs, "w-ghes": mine} {
+		if err := f.server.store.SetSeen(t.Context(), ws, s, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved := func(s github.Snapshot) github.Snapshot {
+		s.Head, s.Checks = "h2", "FAILURE"
+		return s
+	}
+	reset := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	f.setHostReply(t, "github.com", "me", 4999, reset, map[string]any{"p0": pullRequest(moved(bobs))})
+	f.setHostReply(t, "ghes.example.com", "me-at-work", 4999, reset, map[string]any{"p0": pullRequest(moved(mine))})
+	f.poll(t)
+
+	want := []string{
+		"Pull request ghes.example.com/owner/beacon#12 changed: checks FAILURE.",
+		"Pull request owner/beacon#12 changed: head updated.",
+	}
+	got := f.sentMessages()
+	slices.Sort(got)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+	gh := readFile(t, f.ghLog)
+	if strings.Count(gh, "api graphql --hostname ") != 2 || !strings.Contains(gh, "api graphql --hostname github.com ") || !strings.Contains(gh, "api graphql --hostname ghes.example.com ") {
+		t.Errorf("gh calls:\n%s\nwant one per host", gh)
+	}
+}
+
+func TestPollPRsFollowsOtherHostsWhenOneFails(t *testing.T) {
+	f := newPRFixture(t, reviewWorkspace(), ghesWorkspace())
+	open := github.Snapshot{State: github.Open, Author: "bob", Head: "h1"}
+	if err := f.server.store.SetSeen(t.Context(), "w-ghes", open, false); err != nil {
+		t.Fatal(err)
+	}
+	moved := open
+	moved.Head = "h2"
+	f.setHostReply(t, "ghes.example.com", "me", 4999, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), map[string]any{"p0": pullRequest(moved)})
+
+	if _, err := f.server.pollPRs(t.Context()); err == nil || !strings.Contains(err.Error(), "github.com") {
+		t.Errorf("err = %v, want github.com's failure", err)
+	}
+	want := []string{"Pull request ghes.example.com/owner/beacon#12 changed: head updated."}
+	if got := f.sentMessages(); !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+	assertCalls(t, f.rexLog, "block send -s session:s -b block:ghes")
+}
+
+func TestPollPRsPausesUntilTheLatestLowHostResets(t *testing.T) {
+	f := newPRFixture(t, reviewWorkspace(), ghesWorkspace())
+	open := pullRequest(github.Snapshot{State: github.Open, Author: "bob", Head: "h1"})
+	later := time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC)
+	f.setHostReply(t, "ghes.example.com", "me", 10, later, map[string]any{"p0": open})
+	f.setHostReply(t, "github.com", "me", 499, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), map[string]any{"p0": open})
+	if got := f.poll(t); !got.Equal(later) {
+		t.Errorf("resume = %v, want %v", got, later)
 	}
 }

@@ -14,7 +14,7 @@ Reply to the user in the language they use.
 
 1. Pin down the request:
    - the outcome the user wants
-   - the repositories involved, as `owner/repo`
+   - the repositories involved, as `owner/repo`, or `host/owner/repo` for a host other than github.com, such as GitHub Enterprise Server. Keep the host from the URL or name the user gives.
    - links (PRs, issues, docs)
    - any material the user pasted, such as a Slack thread
    - what done looks like
@@ -39,7 +39,7 @@ Reply to the user in the language they use.
 5. Register it right away. Do not ask the user to confirm: the task session shows the request as its first message, and the user corrects it there.
 
    ```sh
-   jarvis task new --title "<title>" --kind <kind> --ref <owner/repo> -- "$(cat <<'EOF'
+   jarvis task new --title "<title>" --kind <kind> --ref <[host/]owner/repo> -- "$(cat <<'EOF'
    <request>
    EOF
    )"
@@ -48,10 +48,10 @@ Reply to the user in the language they use.
    For an empty task, leave out the request:
 
    ```sh
-   jarvis task new --title "<title>" --kind <kind> --ref <owner/repo>
+   jarvis task new --title "<title>" --kind <kind> --ref <[host/]owner/repo>
    ```
 
-   Pass every repository the task needs with its own `--ref <owner/repo>`, so the task session can read its local clone without a prompt. If the user gave a local path, use the `owner/repo` of its clone. If `jarvis task new` fails because a repository has no local clone, drop that `--ref`, keep the repository in the request text, and tell the user.
+   Pass every repository the task needs with its own `--ref <[host/]owner/repo>`, so the task session can read its local clone without a prompt. If the user gave a local path, use the `[host/]owner/repo` of its clone. If `jarvis task new` fails because a repository has no local clone, drop that `--ref`, keep the repository in the request text, and tell the user.
 
    Register one task per independent request.
 
@@ -59,7 +59,7 @@ Reply to the user in the language they use.
 
 ## Reviewing a PR
 
-All reviews share one task, and each PR gets its own workspace in it. For each PR, as `owner/repo#number`:
+All reviews share one task, and each PR gets its own workspace in it. For each PR, as `owner/repo#number`, or `host/owner/repo#number` when its URL is on a host other than github.com:
 
 1. Find the active task of kind `review` in `jarvis task ls`. If there is none, create it without a request:
 
@@ -70,7 +70,7 @@ All reviews share one task, and each PR gets its own workspace in it. For each P
 2. Open a workspace for the PR in that task. It prints the workspace ID.
 
    ```sh
-   jarvis ws new --task <task> --pr <owner/repo#number>
+   jarvis ws new --task <task> --pr <[host/]owner/repo#number>
    ```
 
    If it fails because the PR already has a workspace, do not open another. Tell the user the workspace it names.
@@ -78,8 +78,10 @@ All reviews share one task, and each PR gets its own workspace in it. For each P
 3. Start a reviewer agent in the workspace. Its first message runs the `pr-explain` skill on the PR's URL, and nothing else: the user gives review instructions in the workspace after reading the explanation.
 
    ```sh
-   jarvis agent start --ws <workspace> --profile reviewer -- "/pr-explain https://github.com/<owner>/<repo>/pull/<number>"
+   jarvis agent start --ws <workspace> --profile reviewer -- "/pr-explain https://<host>/<owner>/<repo>/pull/<number>"
    ```
+
+   The host is `github.com` unless the PR is on another host.
 
 4. Tell the user the PR and the workspace ID. If the user said what to look for in the review, tell them to say it in that workspace.
 

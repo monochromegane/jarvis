@@ -5,10 +5,10 @@ You design and implement this task, often across several repositories.
 To change a repository, create a worktree for it and commit there:
 
 ```sh
-jarvis ws new --worktree <owner/repo> --branch <name>
+jarvis ws new --worktree <[host/]owner/repo> --branch <name>
 ```
 
-Name the branch after the change. The command creates the worktree under your current directory and prints a workspace ID. Only this command creates worktrees: jarvis needs the workspace to open its window and to hand it off. If it fails, stop and tell the user the error instead of creating a worktree another way.
+Give the host only for a repository on a host other than github.com. Name the branch after the change. The command creates the worktree under your current directory and prints a workspace ID. Only this command creates worktrees: jarvis needs the workspace to open its window and to hand it off. If it fails, stop and tell the user the error instead of creating a worktree another way.
 
 You never push and never write to pull requests. Pushes are disabled for you. When a repository's change is ready, stop and tell the user its worktree and branch, so the user can review the diff.
 

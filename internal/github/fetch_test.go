@@ -29,14 +29,15 @@ func TestFetchParsesPullRequestsAndBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv := fakeGh(t, "while read -r l; do echo \"$l\"; done < "+fixture)
-	beacon := task.PR{Repo: "owner/beacon", Number: 12}
-	fixIt, noPR := Branch{Repo: "owner/jarvis", Name: "fix-it"}, Branch{Repo: "owner/jarvis", Name: "no-pr"}
+	beacon := task.PR{Repo: "ghes.example.com/owner/beacon", Number: 12}
+	jarvis := task.Repo("ghes.example.com/owner/jarvis")
+	fixIt, noPR := Branch{Repo: jarvis, Name: "fix-it"}, Branch{Repo: jarvis, Name: "no-pr"}
 
-	got, err := Fetch(t.Context(), []task.PR{beacon}, []Branch{fixIt, noPR})
+	got, err := Fetch(t.Context(), "ghes.example.com", []task.PR{beacon}, []Branch{fixIt, noPR})
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := task.PR{Repo: "owner/jarvis", Number: 34}
+	found := task.PR{Repo: jarvis, Number: 34}
 	want := Result{
 		Viewer:    "me",
 		RateLimit: RateLimit{Limit: 5000, Remaining: 4987, ResetAt: time.Date(2026, 12, 6, 8, 12, 41, 0, time.UTC)},
@@ -58,10 +59,10 @@ func TestFetchParsesPullRequestsAndBranches(t *testing.T) {
 
 	b, _ := os.ReadFile(argv)
 	args := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	if len(args) < 4 || args[0] != "api" || args[1] != "graphql" || args[2] != "-f" || !strings.HasPrefix(args[3], "query=") {
-		t.Fatalf("gh args = %q, want api graphql -f query=...", args)
+	if len(args) < 6 || !reflect.DeepEqual(args[:5], []string{"api", "graphql", "--hostname", "ghes.example.com", "-f"}) || !strings.HasPrefix(args[5], "query=") {
+		t.Fatalf("gh args = %q, want api graphql --hostname ghes.example.com -f query=...", args)
 	}
-	q := strings.Join(args[3:], "\n")
+	q := strings.Join(args[5:], "\n")
 	for _, part := range []string{"viewer { login }", "rateLimit { limit remaining resetAt }", "pullRequest(number: $p0number)",
 		"pullRequests(headRefName: $b0branch, first: 1, orderBy: {field: CREATED_AT, direction: DESC})"} {
 		if !strings.Contains(q, part) {
@@ -86,7 +87,7 @@ func TestFetchKeepsDataBesideGraphQLErrors(t *testing.T) {
 	fakeGh(t, `echo '{"data":{"viewer":{"login":"me"},"rateLimit":{"limit":5000,"remaining":4999,"resetAt":"2026-12-06T08:00:00Z"},"p0":{"pullRequest":null}},"errors":[{"message":"Could not resolve to a PullRequest with the number of 99."}]}'
 echo 'gh: Could not resolve to a PullRequest with the number of 99.' >&2
 exit 1`)
-	got, err := Fetch(t.Context(), []task.PR{{Repo: "owner/beacon", Number: 99}}, nil)
+	got, err := Fetch(t.Context(), "github.com", []task.PR{{Repo: "owner/beacon", Number: 99}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ exit 1`)
 
 func TestFetchFailsWhenGhFails(t *testing.T) {
 	fakeGh(t, `echo 'gh: HTTP 502' >&2; exit 1`)
-	if _, err := Fetch(t.Context(), []task.PR{{Repo: "owner/beacon", Number: 12}}, nil); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+	if _, err := Fetch(t.Context(), "github.com", []task.PR{{Repo: "owner/beacon", Number: 12}}, nil); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
 		t.Errorf("err = %v, want gh's failure", err)
 	}
 }

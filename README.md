@@ -52,15 +52,17 @@ The inbox registers the request and returns its task ID. Go to the new Rex sessi
 From a shell or an agent, use the CLI directly:
 
 ```
-jarvis task new [--title T] [--kind dev|review|research] [--ref OWNER/REPO]... [--profile P] [REQUEST]
+jarvis task new [--title T] [--kind dev|review|research] [--ref [HOST/]OWNER/REPO]... [--profile P] [REQUEST]
 jarvis task ls
 jarvis task clean [--force] [--done] [TASK...]
-jarvis ws new [--task T] --worktree OWNER/REPO --branch NAME
-jarvis ws new [--task T] --pr OWNER/REPO#NUMBER
+jarvis ws new [--task T] --worktree [HOST/]OWNER/REPO --branch NAME
+jarvis ws new [--task T] --pr [HOST/]OWNER/REPO#NUMBER
 jarvis agent start [--ws W] [--fork] [--profile P] [PROMPT]
 jarvis agent send AGENT MESSAGE
 jarvis daemon [--pr-interval DURATION] [-- CLAUDE_ARG...]
 ```
+
+HOST defaults to `github.com`. Name another host, such as a GitHub Enterprise Server, for repositories there. jarvis passes it to `gh --hostname` and looks up the clone at `HOST/OWNER/REPO` with `ghq`.
 
 `jarvis task clean` refuses a task with uncommitted changes or commits on no remote. Pass `--force` to remove it anyway.
 

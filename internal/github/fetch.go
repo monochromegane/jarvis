@@ -32,9 +32,10 @@ type Result struct {
 	Errors    []string
 }
 
-func Fetch(ctx context.Context, prs []task.PR, branches []Branch) (Result, error) {
+// Fetch reads pull requests and branches on one host, since the viewer and the rate limit belong to a host.
+func Fetch(ctx context.Context, host string, prs []task.PR, branches []Branch) (Result, error) {
 	q, vars := query(prs, branches)
-	args := []string{"api", "graphql", "-f", "query=" + q}
+	args := []string{"api", "graphql", "--hostname", host, "-f", "query=" + q}
 	for _, v := range vars {
 		flag := "-f"
 		if _, ok := v.value.(int); ok {
@@ -77,9 +78,8 @@ func query(prs []task.PR, branches []Branch) (string, []variable) {
 		return "$" + name
 	}
 	repo := func(alias string, r task.Repo) string {
-		owner, name, _ := strings.Cut(string(r), "/")
 		return fmt.Sprintf("%s: repository(owner: %s, name: %s)", alias,
-			declare(alias+"owner", "String!", owner), declare(alias+"name", "String!", name))
+			declare(alias+"owner", "String!", r.Owner()), declare(alias+"name", "String!", r.Name()))
 	}
 	for i, pr := range prs {
 		a := "p" + strconv.Itoa(i)
