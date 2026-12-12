@@ -23,8 +23,9 @@ type Created struct {
 	Block   BlockID
 }
 
+// Without --window, Rex shows the program's terminal title as the first window's name.
 func New(ctx context.Context, label, cwd string, cmd []string) (Created, error) {
-	args := append([]string{"new", label, "--cwd", cwd, "--json", "--"}, cmd...)
+	args := append([]string{"new", label, "--window", label, "--cwd", cwd, "--json", "--"}, cmd...)
 	out, err := run(ctx, args...)
 	if err != nil {
 		return Created{}, err

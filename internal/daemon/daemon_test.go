@@ -120,7 +120,7 @@ func TestNewTaskLaunchesClaudeWithProfile(t *testing.T) {
 	settingsFile := filepath.Join(recorded.Dir, ".jarvis", "agents", string(agent.ID)+".json")
 	b, _ := os.ReadFile(argv)
 	gotArgv := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-	wantArgv := []string{"new", "Bob's task", "--cwd", recorded.Dir, "--json", "--",
+	wantArgv := []string{"new", "Bob's task", "--window", "Bob's task", "--cwd", recorded.Dir, "--json", "--",
 		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/cloned",
 		"--session-id", string(agent.ClaudeID), "--settings", settingsFile,
 		"--append-system-prompt-file", filepath.Join(s.cfg.Home, "profiles", "main", "prompt.md"),
