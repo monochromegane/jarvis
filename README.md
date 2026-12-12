@@ -16,6 +16,8 @@ A profile is a directory under `$JARVIS_HOME/profiles/` with Claude settings (`s
 - `shepherd` takes over one worktree from `main`. It pushes after you confirm and follows the pull request until it merges.
 - `reviewer` reviews someone else's pull request. It posts a review or comment only after you confirm.
 
+Keep your own facts about your environment in `$JARVIS_HOME/instructions/<profile>.md`, for example a command that is not on `PATH` or a permission that needs a role you must assume first. Each agent of that profile gets the file after the profile's `prompt.md` in its system prompt. jarvis reads the file when it starts an agent, so an edit reaches the next agent you start. `jarvis init` never touches the folder.
+
 jarvisd follows the pull request of each workspace. It finds your pull request from the worktree branch. Every few minutes, it tells the workspace's agent about new reviews, comments, failing CI, commits, and review requests. When the pull request closes, jarvisd marks the workspace done.
 
 ## Requirements

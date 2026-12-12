@@ -158,7 +158,7 @@ func (s *server) handleNewTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	l, err := newLaunch(p, title)
+	l, err := newLaunch(s.cfg.Home, p, title)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -345,7 +345,7 @@ func (s *server) handleNewAgent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "--fork forks the calling agent; run inside a jarvis agent", http.StatusBadRequest)
 		return
 	}
-	l, err := newLaunch(p, t.Title)
+	l, err := newLaunch(s.cfg.Home, p, t.Title)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -366,11 +366,10 @@ func (s *server) newAgent(ctx context.Context, t task.Task, ws task.Workspace, l
 	if err != nil {
 		return task.Agent{}, err
 	}
-	settingsFile := agentSettingsFile(t.Dir, l.agent.ID)
 	a := l.agent
 	window, block, err := runAgent(ctx, t, ws, cmd)
 	if err != nil {
-		return task.Agent{}, errors.Join(err, os.Remove(settingsFile))
+		return task.Agent{}, errors.Join(err, removeLaunch(t.Dir, a.ID))
 	}
 	a.RexBlock = block
 	if err := s.store.InsertAgent(ctx, ws.ID, window, a); err != nil {
@@ -380,7 +379,7 @@ func (s *server) newAgent(ctx context.Context, t task.Task, ws task.Workspace, l
 		} else {
 			undo = rex.CloseBlock(ctx, t.RexSession, block)
 		}
-		return task.Agent{}, errors.Join(err, undo, os.Remove(settingsFile))
+		return task.Agent{}, errors.Join(err, undo, removeLaunch(t.Dir, a.ID))
 	}
 	return a, nil
 }

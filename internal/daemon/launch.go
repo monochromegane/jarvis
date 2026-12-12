@@ -19,19 +19,54 @@ func agentSettingsFile(taskDir string, id task.AgentID) string {
 	return filepath.Join(taskDir, ".jarvis", "agents", string(id)+".json")
 }
 
-type launch struct {
-	agent      task.Agent
-	settings   map[string]any
-	promptFile string
+func agentPromptFile(taskDir string, id task.AgentID) string {
+	return filepath.Join(taskDir, ".jarvis", "agents", string(id)+".md")
 }
 
-func newLaunch(p profile.Profile, title string) (launch, error) {
+func instructionsFile(home, profile string) string {
+	return filepath.Join(home, "instructions", profile+".md")
+}
+
+type launch struct {
+	agent        task.Agent
+	settings     map[string]any
+	systemPrompt string
+}
+
+func newLaunch(home string, p profile.Profile, title string) (launch, error) {
 	settings, err := withHooks(p.Settings, jarvisHooks(title))
 	if err != nil {
 		return launch{}, fmt.Errorf("profile %s: %v", p.Name, err)
 	}
+	prompt, err := systemPrompt(home, p)
+	if err != nil {
+		return launch{}, err
+	}
 	a := task.Agent{ID: task.NewAgentID(), ClaudeID: newUUID(), Profile: p.Name}
-	return launch{agent: a, settings: settings, promptFile: p.PromptFile}, nil
+	return launch{agent: a, settings: settings, systemPrompt: prompt}, nil
+}
+
+func systemPrompt(home string, p profile.Profile) (string, error) {
+	var parts []string
+	for _, f := range []string{p.PromptFile, instructionsFile(home, p.Name)} {
+		if f == "" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if t := strings.TrimSpace(string(b)); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return strings.Join(parts, "\n\n") + "\n", nil
 }
 
 func (s *server) writeLaunch(taskDir string, refs []task.Ref, l launch, prompt string) ([]string, error) {
@@ -47,13 +82,25 @@ func (s *server) writeLaunch(taskDir string, refs []task.Ref, l launch, prompt s
 		cmd = append(cmd, "--resume", string(l.agent.ForkedFrom), "--fork-session")
 	}
 	cmd = append(cmd, "--session-id", string(l.agent.ClaudeID), "--settings", settingsFile)
-	if l.promptFile != "" {
-		cmd = append(cmd, "--append-system-prompt-file", l.promptFile)
+	if l.systemPrompt != "" {
+		promptFile := agentPromptFile(taskDir, l.agent.ID)
+		if err := os.WriteFile(promptFile, []byte(l.systemPrompt), 0o644); err != nil {
+			return nil, err
+		}
+		cmd = append(cmd, "--append-system-prompt-file", promptFile)
 	}
 	if p := strings.TrimSpace(prompt); p != "" {
 		cmd = append(cmd, "--", p)
 	}
 	return cmd, nil
+}
+
+func removeLaunch(taskDir string, id task.AgentID) error {
+	err := os.Remove(agentPromptFile(taskDir, id))
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return errors.Join(os.Remove(agentSettingsFile(taskDir, id)), err)
 }
 
 func jarvisHooks(title string) map[string][]any {

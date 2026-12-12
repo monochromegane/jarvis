@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -123,7 +124,7 @@ func TestNewTaskLaunchesClaudeWithProfile(t *testing.T) {
 	wantArgv := []string{"new", "Bob's task", "--window", "Bob's task", "--cwd", recorded.Dir, "--json", "--",
 		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/cloned",
 		"--session-id", string(agent.ClaudeID), "--settings", settingsFile,
-		"--append-system-prompt-file", filepath.Join(s.cfg.Home, "profiles", "main", "prompt.md"),
+		"--append-system-prompt-file", filepath.Join(recorded.Dir, ".jarvis", "agents", string(agent.ID)+".md"),
 		"--", "look into it"}
 	if !reflect.DeepEqual(gotArgv, wantArgv) {
 		t.Errorf("rex argv = %q\nwant %q", gotArgv, wantArgv)
@@ -563,6 +564,10 @@ func (f agentFixture) settingsFile(a task.Agent) string {
 	return filepath.Join(f.task.Dir, ".jarvis", "agents", string(a.ID)+".json")
 }
 
+func (f agentFixture) promptFile(a task.Agent) string {
+	return filepath.Join(f.task.Dir, ".jarvis", "agents", string(a.ID)+".md")
+}
+
 func (f agentFixture) assertLedger(t *testing.T, want []task.Task) {
 	t.Helper()
 	got, err := f.server.store.List(t.Context())
@@ -587,7 +592,7 @@ func TestNewAgentForksCallerIntoNamedWorkspace(t *testing.T) {
 		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/docs",
 		"--resume", "claude-main", "--fork-session",
 		"--session-id", string(got.ClaudeID), "--settings", f.settingsFile(got),
-		"--append-system-prompt-file", filepath.Join(f.server.cfg.Home, "profiles", "shepherd", "prompt.md"),
+		"--append-system-prompt-file", f.promptFile(got),
 		"--", "shepherd the fix"}
 	if !reflect.DeepEqual(argv, wantArgv) {
 		t.Errorf("rex argv = %q\nwant %q", argv, wantArgv)
@@ -618,7 +623,7 @@ func TestNewAgentDefaultsToCallersWorkspace(t *testing.T) {
 	wantArgv := []string{"split", "-s", "session:s", "-w", "window:main", "--cwd", f.task.Dir, "--focus=false", "--json", "--",
 		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/docs",
 		"--session-id", string(got.ClaudeID), "--settings", f.settingsFile(got),
-		"--append-system-prompt-file", filepath.Join(f.server.cfg.Home, "profiles", "main", "prompt.md")}
+		"--append-system-prompt-file", f.promptFile(got)}
 	if !reflect.DeepEqual(argv, wantArgv) {
 		t.Errorf("rex argv = %q\nwant %q", argv, wantArgv)
 	}
@@ -648,7 +653,7 @@ esac`})
 	wantArgv := []string{"window", "new", "-s", "session:s", "beacon#12", "--cwd", f.task.Dir, "--focus=false", "--json", "--",
 		"claude", "--permission-mode", "auto", "--add-dir", "/src/owner/docs",
 		"--session-id", string(reviewer.ClaudeID), "--settings", f.settingsFile(reviewer),
-		"--append-system-prompt-file", filepath.Join(f.server.cfg.Home, "profiles", "reviewer", "prompt.md"),
+		"--append-system-prompt-file", f.promptFile(reviewer),
 		"--", "/pr-explain 12"}
 	if !reflect.DeepEqual(argv, wantArgv) {
 		t.Errorf("rex argv = %q\nwant %q", argv, wantArgv)
@@ -671,6 +676,51 @@ esac`})
 	pr.RexWindow, pr.Agents = "window:new", []task.Agent{reviewer, second}
 	if !reflect.DeepEqual(got.Workspaces[2], pr) {
 		t.Errorf("recorded w-pr = %+v\nwant %+v", got.Workspaces[2], pr)
+	}
+}
+
+func TestAgentSystemPromptIsProfilePromptThenUserInstructionsReadAtLaunch(t *testing.T) {
+	f := newAgentFixture(t, blockSplit)
+	home := f.server.cfg.Home
+	profilePrompt := strings.TrimSpace(readFile(t, filepath.Join(home, "profiles", "main", "prompt.md")))
+
+	plain, _ := f.started(t, NewAgentRequest{Workspace: "w-main", Profile: "main"})
+	if got := readFile(t, f.promptFile(plain)); got != profilePrompt+"\n" {
+		t.Errorf("with no instructions, system prompt = %q, want the profile's prompt", got)
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, "instructions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	instructions := "make is at /opt/tools/bin/make\n"
+	if err := os.WriteFile(filepath.Join(home, "instructions", "main.md"), []byte(instructions), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	instructed, _ := f.started(t, NewAgentRequest{Workspace: "w-main", Profile: "main"})
+	if got, want := readFile(t, f.promptFile(instructed)), profilePrompt+"\n\n"+instructions; got != want {
+		t.Errorf("system prompt = %q\nwant %q", got, want)
+	}
+
+	bare := filepath.Join(ProfilesDir(home), "bare")
+	if err := os.Mkdir(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bare, "settings.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unprompted, argv := f.started(t, NewAgentRequest{Workspace: "w-main", Profile: "bare"})
+	if slices.Contains(argv, "--append-system-prompt-file") {
+		t.Errorf("rex argv = %q, want no system prompt for a profile with no prompt or instructions", argv)
+	}
+	if _, err := os.Stat(f.promptFile(unprompted)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("system prompt file of a profile with no prompt or instructions: %v, want none", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "instructions", "bare.md"), []byte("use gh with --hostname"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	instructedBare, argv := f.started(t, NewAgentRequest{Workspace: "w-main", Profile: "bare"})
+	if !slices.Contains(argv, f.promptFile(instructedBare)) || readFile(t, f.promptFile(instructedBare)) != "use gh with --hostname\n" {
+		t.Errorf("rex argv = %q, want a system prompt of only the instructions", argv)
 	}
 }
 
