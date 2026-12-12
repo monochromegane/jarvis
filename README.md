@@ -16,7 +16,7 @@ A profile is a directory under `$JARVIS_HOME/profiles/` with Claude settings (`s
 - `shepherd` takes over one worktree from `main`. It pushes after you confirm and follows the pull request until it merges.
 - `reviewer` reviews someone else's pull request. It posts a review or comment only after you confirm.
 
-jarvisd follows the pull request of each workspace. It finds your pull request from the worktree branch. Every few minutes, it tells the workspace's agent about new reviews, comments, CI results, commits, and review requests. When the pull request closes, jarvisd marks the workspace done.
+jarvisd follows the pull request of each workspace. It finds your pull request from the worktree branch. Every few minutes, it tells the workspace's agent about new reviews, comments, failing CI, commits, and review requests. When the pull request closes, jarvisd marks the workspace done.
 
 ## Requirements
 

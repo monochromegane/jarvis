@@ -65,7 +65,7 @@ func Changes(prev, cur Snapshot, viewer string) []Change {
 			cs = append(cs, Change{Kind: NewItem, Item: it})
 		}
 	}
-	if own && cur.Checks != prev.Checks && slices.Contains([]string{"SUCCESS", "FAILURE", "ERROR"}, cur.Checks) {
+	if own && cur.Checks != prev.Checks && (cur.Checks == "FAILURE" || cur.Checks == "ERROR") {
 		cs = append(cs, Change{Kind: ChecksDone, To: cur.Checks})
 	}
 	if !own && cur.Head != prev.Head {

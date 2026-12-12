@@ -58,9 +58,23 @@ func TestChanges(t *testing.T) {
 			},
 		},
 		{
-			name: "checks finished",
+			name: "checks failed",
 			cur:  func(s Snapshot) Snapshot { return with(s, func(s *Snapshot) { s.Checks = "FAILURE" }) },
 			own:  []Change{{Kind: ChecksDone, To: "FAILURE"}},
+		},
+		{
+			name: "checks errored",
+			cur:  func(s Snapshot) Snapshot { return with(s, func(s *Snapshot) { s.Checks = "ERROR" }) },
+			own:  []Change{{Kind: ChecksDone, To: "ERROR"}},
+		},
+		{
+			name: "checks passed",
+			cur:  func(s Snapshot) Snapshot { return with(s, func(s *Snapshot) { s.Checks = "SUCCESS" }) },
+		},
+		{
+			name: "checks still failing",
+			prev: Snapshot{State: Open, Head: "h1", Checks: "FAILURE", Items: []Item{item("old", Comment, "alice")}},
+			cur:  func(s Snapshot) Snapshot { return s },
 		},
 		{
 			name: "checks still running",
@@ -114,7 +128,6 @@ func TestChangesFromEmptySnapshotReportsEverythingOnOwnPullRequest(t *testing.T)
 		Items: []Item{item("c1", Comment, "alice"), item("c2", Comment, me)}}
 	want := []Change{
 		{Kind: NewItem, Item: item("c1", Comment, "alice")},
-		{Kind: ChecksDone, To: "SUCCESS"},
 		{Kind: StateChanged, To: "MERGED"},
 	}
 	if got := Changes(Snapshot{}, cur, me); !reflect.DeepEqual(got, want) {
